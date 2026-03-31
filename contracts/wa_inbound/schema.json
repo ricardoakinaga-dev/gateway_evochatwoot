@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvg.vet/schemas/wa_inbound.json",
+  "title": "WhatsApp Inbound Event",
+  "description": "Event triggered when a message is received from WhatsApp via EvolutionAPI.",
+  "type": "object",
+  "required": [
+    "contract_version",
+    "event_type",
+    "event_id",
+    "occurred_at",
+    "provider",
+    "channel",
+    "payload"
+  ],
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Semantic version of this contract (e.g. 1.0.0)"
+    },
+    "event_type": {
+      "type": "string",
+      "const": "WA_INBOUND"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique UUID v7 for this specific event instance"
+    },
+    "correlation_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Trace ID. If missing from source, Gateway generates it."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 UTC timestamp of when the event happened at source"
+    },
+    "tenant": {
+      "type": "string",
+      "default": "cvg"
+    },
+    "provider": {
+      "type": "string",
+      "const": "evolutionapi"
+    },
+    "channel": {
+      "type": "string",
+      "const": "whatsapp"
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "instance",
+        "remoteJid",
+        "messageId",
+        "fromMe",
+        "type",
+        "timestamp"
+      ],
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "Name of the EvolutionAPI instance"
+        },
+        "remoteJid": {
+          "type": "string",
+          "description": "Sender JID (e.g. 5511999999999@s.whatsapp.net)"
+        },
+        "messageId": {
+          "type": "string",
+          "description": "WhatsApp Message ID"
+        },
+        "fromMe": {
+          "type": "boolean",
+          "description": "True if sent by the bot/owner, False if from customer"
+        },
+        "pushName": {
+          "type": "string",
+          "description": "Public name of the sender on WhatsApp"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "text",
+            "image",
+            "audio",
+            "video",
+            "document",
+            "sticker",
+            "location",
+            "contacts",
+            "unknown"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Text content. Required if type is text. Caption if media."
+        },
+        "media": {
+          "type": "object",
+          "properties": {
+            "url": { "type": "string" },
+            "mimetype": { "type": "string" },
+            "filename": { "type": "string" }
+          }
+        },
+        "timestamp": {
+          "type": "integer",
+          "description": "Epoch timestamp in seconds or milliseconds (defined by Evolution)"
+        },
+        "raw": {
+          "type": "object",
+          "description": "Original raw payload for debugging"
+        }
+      }
+    }
+  }
+}

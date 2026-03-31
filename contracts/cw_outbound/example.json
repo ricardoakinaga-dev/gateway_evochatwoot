@@ -1,0 +1,23 @@
+{
+    "contract_version": "1.0.0",
+    "event_type": "CW_OUTBOUND",
+    "event_id": "018b3ac0-2345-7000-8000-000000000001",
+    "correlation_id": "550e8400-e29b-41d4-a716-446655440001",
+    "occurred_at": "2023-10-25T14:35:00Z",
+    "tenant": "cvg",
+    "provider": "chatwoot",
+    "channel": "whatsapp",
+    "payload": {
+        "accountId": 1,
+        "inboxId": 12,
+        "conversationId": 1205,
+        "contactId": 340,
+        "chatwoot_message_id": 998877,
+        "content": "Sua consulta está confirmada para amanhã às 10h.",
+        "sender": {
+            "type": "agent",
+            "id": 5,
+            "name": "Dr. Silva"
+        }
+    }
+}

@@ -1,0 +1,125 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://cvg.vet/schemas/cw_outbound.json",
+    "title": "Chatwoot Outbound Event",
+    "description": "Event triggered when a message is sent from Chatwoot (Agent or Bot).",
+    "type": "object",
+    "required": [
+        "contract_version",
+        "event_type",
+        "event_id",
+        "occurred_at",
+        "provider",
+        "channel",
+        "payload"
+    ],
+    "properties": {
+        "contract_version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "event_type": {
+            "type": "string",
+            "const": "CW_OUTBOUND"
+        },
+        "event_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "correlation_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "tenant": {
+            "type": "string",
+            "default": "cvg"
+        },
+        "provider": {
+            "type": "string",
+            "const": "chatwoot"
+        },
+        "channel": {
+            "type": "string",
+            "const": "whatsapp"
+        },
+        "payload": {
+            "type": "object",
+            "required": [
+                "accountId",
+                "inboxId",
+                "conversationId",
+                "chatwoot_message_id",
+                "content"
+            ],
+            "properties": {
+                "accountId": {
+                    "type": "integer",
+                    "description": "Chatwoot Account ID"
+                },
+                "inboxId": {
+                    "type": "integer",
+                    "description": "Chatwoot Inbox ID"
+                },
+                "conversationId": {
+                    "type": "integer",
+                    "description": "Chatwoot Conversation ID"
+                },
+                "contactId": {
+                    "type": "integer",
+                    "description": "Chatwoot Contact ID"
+                },
+                "chatwoot_message_id": {
+                    "type": "integer",
+                    "description": "Internal Message ID in Chatwoot"
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Message text content"
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": {
+                                "type": "string"
+                            },
+                            "file_type": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "sender": {
+                    "type": "object",
+                    "properties": {
+                        "type": {
+                            "type": "string",
+                            "enum": [
+                                "agent",
+                                "bot",
+                                "system"
+                            ]
+                        },
+                        "id": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ]
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "metadata": {
+                    "type": "object"
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,88 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://cvg.vet/schemas/instance_status.json",
+    "title": "Instance Status Event",
+    "description": "Event indicating a connection state change of the EvolutionAPI instance.",
+    "type": "object",
+    "required": [
+        "contract_version",
+        "event_type",
+        "event_id",
+        "occurred_at",
+        "provider",
+        "channel",
+        "payload"
+    ],
+    "properties": {
+        "contract_version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "event_type": {
+            "type": "string",
+            "const": "INSTANCE_STATUS"
+        },
+        "event_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "correlation_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "tenant": {
+            "type": "string",
+            "default": "cvg"
+        },
+        "provider": {
+            "type": "string",
+            "const": "evolutionapi"
+        },
+        "channel": {
+            "type": "string",
+            "const": "whatsapp"
+        },
+        "payload": {
+            "type": "object",
+            "required": [
+                "instance",
+                "state",
+                "state_at"
+            ],
+            "properties": {
+                "instance": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "qr",
+                        "logged_out",
+                        "unknown"
+                    ]
+                },
+                "state_at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "qr": {
+                    "type": "string",
+                    "description": "Base64 or Data URI of the QR Code (only present if state is 'qr')"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "raw": {
+                    "type": "object"
+                }
+            }
+        }
+    }
+}

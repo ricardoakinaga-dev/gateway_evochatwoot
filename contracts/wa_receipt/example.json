@@ -1,0 +1,17 @@
+{
+    "contract_version": "1.0.0",
+    "event_type": "WA_RECEIPT",
+    "event_id": "018b3ac0-3456-7000-8000-000000000002",
+    "correlation_id": "550e8400-e29b-41d4-a716-446655440001",
+    "occurred_at": "2023-10-25T14:36:12Z",
+    "tenant": "cvg",
+    "provider": "evolutionapi",
+    "channel": "whatsapp",
+    "payload": {
+        "instance": "cvgbot",
+        "remoteJid": "5511999999999@s.whatsapp.net",
+        "messageId": "3EB01234567890ABCDEF",
+        "status": "read",
+        "status_at": "2023-10-25T14:36:10Z"
+    }
+}

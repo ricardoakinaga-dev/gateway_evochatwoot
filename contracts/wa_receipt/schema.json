@@ -1,0 +1,99 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://cvg.vet/schemas/wa_receipt.json",
+    "title": "WhatsApp Message Receipt",
+    "description": "Event indicating a status change (ack) of a message sent via WhatsApp.",
+    "type": "object",
+    "required": [
+        "contract_version",
+        "event_type",
+        "event_id",
+        "occurred_at",
+        "provider",
+        "channel",
+        "payload"
+    ],
+    "properties": {
+        "contract_version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "event_type": {
+            "type": "string",
+            "const": "WA_RECEIPT"
+        },
+        "event_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "correlation_id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "tenant": {
+            "type": "string",
+            "default": "cvg"
+        },
+        "provider": {
+            "type": "string",
+            "const": "evolutionapi"
+        },
+        "channel": {
+            "type": "string",
+            "const": "whatsapp"
+        },
+        "payload": {
+            "type": "object",
+            "required": [
+                "instance",
+                "remoteJid",
+                "messageId",
+                "status",
+                "status_at"
+            ],
+            "properties": {
+                "instance": {
+                    "type": "string"
+                },
+                "remoteJid": {
+                    "type": "string"
+                },
+                "messageId": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "sent",
+                        "delivered",
+                        "read",
+                        "failed",
+                        "played"
+                    ]
+                },
+                "status_at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "error": {
+                    "type": "object",
+                    "properties": {
+                        "code": {
+                            "type": "string"
+                        },
+                        "message": {
+                            "type": "string"
+                        },
+                        "raw": {
+                            "type": "object"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

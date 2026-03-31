@@ -1,0 +1,20 @@
+{
+    "contract_version": "1.0.0",
+    "event_type": "WA_INBOUND",
+    "event_id": "018b3ac0-1234-7000-8000-000000000000",
+    "correlation_id": "550e8400-e29b-41d4-a716-446655440000",
+    "occurred_at": "2023-10-25T14:30:00Z",
+    "tenant": "cvg",
+    "provider": "evolutionapi",
+    "channel": "whatsapp",
+    "payload": {
+        "instance": "cvgbot",
+        "remoteJid": "5511999999999@s.whatsapp.net",
+        "messageId": "3EB01234567890ABCDEF",
+        "fromMe": false,
+        "pushName": "John Doe",
+        "type": "text",
+        "text": "Olá, gostaria de agendar uma consulta.",
+        "timestamp": 1698244200
+    }
+}

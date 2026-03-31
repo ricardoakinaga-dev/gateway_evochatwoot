@@ -1,0 +1,16 @@
+{
+    "contract_version": "1.0.0",
+    "event_type": "INSTANCE_STATUS",
+    "event_id": "018b3ac0-4567-7000-8000-000000000003",
+    "correlation_id": "550e8400-e29b-41d4-a716-446655449999",
+    "occurred_at": "2023-10-25T14:40:00Z",
+    "tenant": "cvg",
+    "provider": "evolutionapi",
+    "channel": "whatsapp",
+    "payload": {
+        "instance": "cvgbot",
+        "state": "offline",
+        "state_at": "2023-10-25T14:40:00Z",
+        "reason": "Connection Lost"
+    }
+}
