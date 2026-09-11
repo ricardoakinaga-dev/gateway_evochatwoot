@@ -15,6 +15,7 @@ import { withSpan } from '../infrastructure/tracing';
 import { logger, logEvent } from '../services/logger.service';
 import { safeErrorSummary } from '../security/redaction';
 import { tryClaimKey } from '../services/idempotency.service';
+import { faultPoint } from '../infrastructure/faults';
 import type { CanonicalMessage } from '../domain/canonical';
 
 interface MediaJobData {
@@ -45,8 +46,11 @@ export const mediaProcessor = async (job: Job<MediaJobData>) => {
     correlationId,
     async () => {
       // Stage 1 idempotency: same media job twice → one effective attachment.
+      // Fail-closed: a DB error throws → retry later, never double-attach (§4).
+      // Long TTL (30d): retries after crash still observe the first claim and
+      // reconcile against media_assets instead of re-attaching.
       const stageKey = `media:evolution-api:${instance}:${messageId}`;
-      const first = await tryClaimKey(stageKey, 'media', 3600).catch(() => true);
+      const first = await tryClaimKey(stageKey, 'media', 30 * 24 * 3600);
       if (!first) {
         const existing = await query(
           `SELECT chatwoot_attachment_id FROM media_assets WHERE instance=$1 AND message_id=$2 ORDER BY created_at DESC LIMIT 1`,
@@ -79,8 +83,10 @@ export const mediaProcessor = async (job: Job<MediaJobData>) => {
 
         const stored = await withSpan('media.store', correlationId, async () => storeBuffer(downloaded.buffer));
         metrics.mediaBytes.inc({ direction: 'inbound' }, stored.sizeBytes);
+        await faultPoint('media:after-store');
 
         const chatwoot = new ChatwootService();
+        await faultPoint('media:before-attach');
         const attachmentId = await chatwoot.uploadAttachment(conversationId, downloaded.buffer, check.filename, {
           caption: declared?.caption,
           originalMessageId: messageId,

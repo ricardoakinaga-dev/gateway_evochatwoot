@@ -51,6 +51,8 @@ const envSchema = z.object({
 
   // Worker / queues
   workerConcurrency: z.coerce.number().int().min(1).max(100).default(5),
+  // Media jobs hold full bounded buffers in memory; keep separate low concurrency.
+  mediaWorkerConcurrency: z.coerce.number().int().min(1).max(50).default(2),
 
   // Reliability
   dedupeTtlSeconds: z.coerce.number().int().min(60).max(2_592_000).default(604800),
@@ -101,7 +103,7 @@ const envSchema = z.object({
   retentionDlqDays: z.coerce.number().int().min(1).max(3650).default(365),
 
   // Schema / runtime safety
-  expectedSchemaVersion: z.coerce.number().int().min(1).default(5),
+  expectedSchemaVersion: z.coerce.number().int().min(1).default(6),
   allowRuntimeDdl: z
     .string()
     .transform((v) => v === 'true')
@@ -145,6 +147,7 @@ function parse(): AppConfig {
     instanceInboxMapJson: process.env.INSTANCE_INBOX_MAP_JSON,
     allowedAccountIds: process.env.ALLOWED_ACCOUNT_IDS,
     workerConcurrency: process.env.WORKER_CONCURRENCY,
+    mediaWorkerConcurrency: process.env.MEDIA_WORKER_CONCURRENCY,
     dedupeTtlSeconds: process.env.DEDUPE_TTL_SECONDS,
     retryMaxAttempts: process.env.RETRY_MAX_ATTEMPTS,
     opsTokensJson: process.env.OPS_TOKENS_JSON,

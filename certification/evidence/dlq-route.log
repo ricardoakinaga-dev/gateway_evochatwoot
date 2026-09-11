@@ -1,0 +1,12 @@
+﹣ dlq: write → list (no payload_raw) → replay rejected pre-enqueue is deterministic (15.179891ms) # no live PostgreSQL — run with compose.test / CI (gate stays NOT_VERIFIED)
+﹣ dlq: replay of renormalizable event requeues with audit (needs Redis) (4.755538ms) # no live PostgreSQL — run with compose.test / CI (gate stays NOT_VERIFIED)
+✔ dlq: HTTP layer — force requires admin, note required, invalid rejected (156.074656ms)
+﹣ dlq: HTTP layer — operator replay allowed (non-force) (4.747533ms) # no live PostgreSQL — run with compose.test / CI (gate stays NOT_VERIFIED)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 3
+ℹ todo 0
+ℹ duration_ms 6916.434897

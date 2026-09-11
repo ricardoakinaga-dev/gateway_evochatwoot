@@ -1,0 +1,15 @@
+{"level":"ERROR","time":"2026-09-11T23:29:38.483Z","env":"development","service":"cvg-gateway","correlationId":"cid_3f258783ae70","err":{"type":"Object","message":"ERR_SIM_DB_DOWN","stack":"","name":"Error"},"msg":"outbound processor failed"}
+✔ fail-closed: claimInbound throws on DB failure (never true) (22.743141ms)
+✔ fail-closed: outbound intent fns throw on DB failure (0.852813ms)
+✔ fail-closed: outbound processor throws before any provider send when DB is down (239.741274ms)
+[ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:9
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2017:16)
+✔ fail-closed: pingRedis reports DOWN for unreachable Redis (readiness signal) (6.25944ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3709.930495

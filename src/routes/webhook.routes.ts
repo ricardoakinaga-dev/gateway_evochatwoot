@@ -347,6 +347,15 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
       await AuditService.updateStatus(rawEventId, 'duplicate');
       return reply.send({ status: 'duplicate', correlation_id: correlationId });
     }
+    // Durable webhook claim (§8): Redis is fast-path only. A DB failure throws
+    // → 500 → Chatwoot retries; we never enqueue twice for the same message.
+    const { tryClaimKey } = await import('../services/idempotency.service');
+    const durableFirst = await tryClaimKey(`webhook:${dedupeKey}`, 'chatwoot-ingress', config.dedupeTtlSeconds);
+    if (!durableFirst) {
+      metrics.eventsDuplicate.inc({ provider: 'chatwoot', direction: 'outbound' });
+      await AuditService.updateStatus(rawEventId, 'duplicate');
+      return reply.send({ status: 'duplicate', correlation_id: correlationId });
+    }
 
     await QueueService.enqueueOutbound({
       rawEventId,

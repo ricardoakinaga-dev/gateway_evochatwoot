@@ -1,0 +1,51 @@
+docs review 2026-09-11T23:28:05Z commit bdafec55 (dirty)
+--- files ---
+certification/gates.yaml
+docs/01_scope.md
+docs/02_dod.md
+docs/03_event_flow_overview.md
+docs/04_idempotency_and_dedupe.md
+docs/05_error_model_and_dlq.md
+docs/06_observability_logging.md
+docs/07_security_webhooks.md
+docs/08_instance_inbox_mapping.md
+docs/adr/ADR-001-evolution-api-initial-provider.md
+docs/adr/ADR-002-provider-abstraction.md
+docs/adr/ADR-003-canonical-model.md
+docs/adr/ADR-004-bullmq.md
+docs/adr/ADR-005-postgres-authoritative.md
+docs/adr/ADR-006-migration-only-schema.md
+docs/adr/ADR-007-media-streaming-storage.md
+docs/architecture.md
+docs/audit-baseline.md
+docs/BUILD_RELEASE_CHECKLIST.md
+docs/capabilities.md
+docs/certification-report.md
+docs/certification-report.md
+docs/deployment.md
+docs/ENV_CONFIG_2026-01-24T23-52.md
+docs/logging_conventions.md
+docs/MODULE_ARCH_2026-01-24T23-40.md
+docs/observability.md
+docs/ops_feature_flags_rollout.md
+docs/ops_instance_monitor.md
+docs/ops_media.md
+docs/ops_mvp.md
+docs/ops_observability_dlq.md
+docs/ops_receipts.md
+docs/privacy-retention.md
+docs/PROJECT_REPORT_2026-01-24T16-27.md
+docs/prompts/master-implementation-prompt.md
+docs/prompts/master-prompt-final-closure-triple-aaa.md
+docs/provider-extension-guide.md
+docs/RELATORIO_AUDITORIA.md
+docs/runbook.md
+docs/RUNBOOK_STAGE_2_INFRA.md
+docs/slos.md
+--- gate ids ---
+38
+--- PASS/NOT_VERIFIED counts ---
+12
+27
+--- fail-open ownership scan ---
+none

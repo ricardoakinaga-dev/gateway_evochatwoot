@@ -1,0 +1,27 @@
+
+> cvg-gateway@2.0.0 test:contract
+> DATABASE_URL=postgresql://test:***@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' NODE_ENV=test node -r ts-node/register --test --test-reporter=spec "tests/contract/*.test.ts"
+
+✔ contract: text inbound (conversation) (2.115326ms)
+✔ contract: text inbound (extendedText with quote) (0.322199ms)
+✔ contract: image inbound with caption + metadata (0.192447ms)
+✔ contract: audio vs voice (ptt) distinction (0.196204ms)
+✔ contract: video inbound (0.176317ms)
+✔ contract: document inbound (0.151902ms)
+✔ contract: reaction / location / contact typed (0.219447ms)
+✔ contract: receipt event maps to receipt type (0.197867ms)
+✔ contract: fromMe echo is outbound + device suffix normalized (0.215761ms)
+✔ contract: unknown message never crashes → unknown/unsupported (0.349408ms)
+✔ contract: malformed events → null (ignored, not crash) (0.15576ms)
+✔ contract: provider router explicit selection, no hidden failover (1.392425ms)
+✔ contract: chatwoot webhook fixtures parse robustly (1.644172ms)
+✔ contract: evolution envelope requires event shape, tolerates unknown fields (0.724926ms)
+✔ contract: replay request schema enforces justification shape (0.293124ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1193.245587

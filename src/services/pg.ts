@@ -43,6 +43,51 @@ export async function closePool(): Promise<void> {
   await pool.end();
 }
 
+export type PgClientLike = {
+  query: (
+    text: string,
+    params?: unknown[],
+  ) => Promise<{ rows: Array<Record<string, unknown>>; rowCount: number | null }>;
+};
+
+/** Run fn inside a single transaction (required for advisory xact locks). */
+export async function withTransaction<T>(fn: (client: PgClientLike) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    try {
+      const out = await fn(client as unknown as PgClientLike);
+      await client.query('COMMIT');
+      return out;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    }
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Serialize a critical section across ALL processes/hosts via a session-level
+ * advisory lock. The lock is held on a dedicated pooled connection for the
+ * whole section (including external side-effect calls), so concurrent workers
+ * for the same key cannot interleave. Throws on DB failure (fail-closed).
+ */
+export async function withAdvisoryLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [key]);
+    try {
+      return await fn();
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [key]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * @deprecated Runtime DDL is NOT the schema authority. Kept for
  * backward-compatible dev/test bootstrap when ALLOW_RUNTIME_DDL=true.

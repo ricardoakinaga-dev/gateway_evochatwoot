@@ -67,18 +67,66 @@ npm run maintenance -- dlq-summary
 ## Media failures
 
 - `media_assets.status='failed'` + `last_error`: policy (`mime_not_allowed`,
-  `oversize`, `mime_mismatch`) vs provider (`ERR_MEDIA_DOWNLOAD`).
+  `oversize`, `mime_mismatch`, `dangerous_signature`, `pdf_signature`) vs provider
+  (`ERR_MEDIA_DOWNLOAD`, `ERR_MEDIA_OVERSIZE`).
 - Policy rejections are usually permanent — do not blindly replay; adjust
   `MEDIA_ALLOWED_MIME`/`MEDIA_MAX_BYTES` deliberately if business requires.
+- SSRF note: URL destinations are validated at check time (literal + resolved IPs);
+  a hostile DNS flipping between check and fetch (rebinding) is bounded by redirect
+  limits + size/timeout caps, not by pinning — treat `ERR_MEDIA_URL_*` spikes as
+  potential abuse and inspect the source instance.
 
-## Stuck messages / claimed intents
+## Staging certification
+
+Media/receipt live matrix runs via `npm run test:e2e-staging -- --case=<CASE|ALL>`
+(see `tests/e2e/staging-certify.ts`); evidence lands in `certification/evidence/`.
+WhatsApp device legs need the human checkpoints printed by the runner.
+
+## Uncertain outbound intents (§10) — READ THIS FIRST for sending/provider_accepted
+
+An intent in `uncertain` means: the provider send MAY have delivered, and the
+gateway will NOT retry it automatically. It is visible via metric
+`gateway_outbound_uncertain_total`, error-level logs (`outbound delivery UNCERTAIN`),
+`dlq-summary` output, and:
 
 ```sql
-SELECT * FROM outbound_intents WHERE status='claimed' AND updated_at < NOW() - INTERVAL '10 minutes';
+SELECT idempotency_key, provider_instance_id, to_remote_jid, attempts, uncertain_reason, updated_at
+FROM outbound_intents WHERE status='uncertain' ORDER BY updated_at DESC LIMIT 20;
 ```
 
-Worker crash mid-send leaves `claimed`. After verifying provider state, reset to
-`pending` for reclaim ( audited manual step — record actor/reason).
+Procedure per intent:
+
+1. Check Evolution/Chatwoot for the message (recipient chat, `to_remote_jid`,
+   timestamp ≈ `updated_at`). If DELIVERED → nothing to do (optionally note it in
+   `uncertain_reason` via SQL with actor + timestamp for the audit trail).
+2. If verifiably NOT delivered → explicit operator requeue ONLY (admin act, record
+   actor/reason):
+   ```sql
+   UPDATE outbound_intents SET status='pending', uncertain_reason=NULL, updated_at=NOW()
+   WHERE idempotency_key='<key>' AND status='uncertain';
+   ```
+   then `npm run maintenance -- reconcile --fix` will NOT touch it (already pending);
+   the next BullMQ retry of the original job — or a DLQ replay — reclaims and sends.
+3. Never bulk-reset `uncertain` → `pending` without per-message verification.
+
+## Stuck messages / stale intents (reconciler, §11)
+
+```bash
+npm run maintenance -- reconcile          # dry-run report (default, safe)
+npm run maintenance -- reconcile --fix    # apply: reset stale claimed, mark stale sending uncertain, finalize accepted, re-enqueue stranded received events
+```
+
+Policy (see `decideStaleIntent`):
+
+- `claimed` stale (>10 min, no `sending` transition) = send never attempted → safe
+  reset to `pending` for reclaim.
+- `sending` stale = delivery ambiguous → `uncertain` (operator procedure above).
+- `provider_accepted` stale with `provider_message_id` = finalize `sent` (no resend);
+  without id → `uncertain`.
+- `raw_events` stuck in `received` (>10 min, never enqueued — e.g. crash between
+  DB commit and queue publish) = re-enqueued idempotently (outbox recovery, §55/56).
+
+`reconcile --fix` never resends `uncertain` and never invents delivery proof.
 
 ## Bad provider credentials
 

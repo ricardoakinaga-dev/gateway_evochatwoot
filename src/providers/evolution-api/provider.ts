@@ -28,6 +28,7 @@ import type {
 import { EvolutionApiNormalizer } from './normalizer';
 import { createHardenedClient } from '../../infrastructure/http';
 import { verifyEvolutionWebhook } from '../../security/auth';
+import { toProviderNumber } from '../../domain/identifiers';
 import type { AxiosInstance } from 'axios';
 
 const CAPABILITIES: ProviderCapabilities = {
@@ -45,7 +46,8 @@ const CAPABILITIES: ProviderCapabilities = {
 };
 
 function toNumber(remoteJid: string): string {
-  return remoteJid.split('@')[0] ?? remoteJid;
+  // Centralized JID → digits path (§18); never ad-hoc split here.
+  return toProviderNumber(remoteJid);
 }
 
 export class EvolutionApiProvider implements WhatsAppProvider {
@@ -145,12 +147,28 @@ export class EvolutionApiProvider implements WhatsAppProvider {
     const res = await this.client.post(
       `/chat/getBase64FromMediaMessage/${encodeURIComponent(input.instance)}`,
       { message: { key: { id: input.providerMessageId } }, convertToMp4: false },
-      { headers: { 'x-correlation-id': input.correlationId }, timeout: config.mediaDownloadTimeoutMs },
+      {
+        headers: { 'x-correlation-id': input.correlationId },
+        timeout: config.mediaDownloadTimeoutMs,
+        // Bound the HTTP body itself; the decoded buffer is capped again below.
+        maxBodyLength: Math.ceil(config.mediaMaxBytes * 1.4) + 1024,
+        maxContentLength: Math.ceil(config.mediaMaxBytes * 1.4) + 1024,
+      },
     );
     const base64 = (res.data as { base64?: string } | undefined)?.base64;
     if (!base64) return null;
     const clean = base64.replace(/^data:.*?;base64,/, '');
+    // Pre-decode size guard (§15): reject before allocating the buffer.
+    // base64 → bytes ≈ len * 3/4.
+    if (Math.ceil((clean.length * 3) / 4) > config.mediaMaxBytes) {
+      throw new Error(
+        `ERR_MEDIA_OVERSIZE: decoded size would exceed ${config.mediaMaxBytes} bytes (base64 len ${clean.length})`,
+      );
+    }
     const buffer = Buffer.from(clean, 'base64');
+    if (buffer.length > config.mediaMaxBytes) {
+      throw new Error(`ERR_MEDIA_OVERSIZE: decoded ${buffer.length} bytes exceeds ${config.mediaMaxBytes}`);
+    }
     const sha256 = createHash('sha256').update(buffer).digest('hex');
     const data = res.data as { mimetype?: string; fileName?: string };
     return {

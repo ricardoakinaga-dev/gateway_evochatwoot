@@ -10,10 +10,11 @@ import { webhookRoutes } from './routes/webhook.routes';
 import { observabilityRoutes } from './routes/observability.routes';
 import { verifySchemaVersion, closePool } from './services/pg';
 import { getValidatedMapping } from './services/instance-map.service';
-import { closeQueues } from './services/queue.service';
+import { closeQueues, pingRedis } from './services/queue.service';
 import { closeDedupe } from './services/dedupe.service';
 import { logger } from './services/logger.service';
 import { sanitizeUrlForLog } from './security/redaction';
+import { anyFaultArmed } from './infrastructure/faults';
 
 const server = Fastify({
   logger: logger as unknown as FastifyBaseLogger,
@@ -84,8 +85,35 @@ const start = async (): Promise<void> => {
   try {
     logger.info('gateway API starting');
 
+    // 0. Fail-closed boot: fault-injection must never be armed in production.
+    if (anyFaultArmed() && (config.nodeEnv === 'production' || config.env === 'production')) {
+      logger.error('refusing to boot: GATEWAY_FAULTS is set in production');
+      process.exit(1);
+    }
+    if (anyFaultArmed()) logger.warn('GATEWAY_FAULTS armed (test mode only)');
+
+    // 0b. Ops auth must exist when privileged endpoints are exposed (§45).
+    const { getOpsTokenRoles } = await import('./config');
+    if (Object.keys(getOpsTokenRoles()).length === 0) {
+      const msg = 'OPS_TOKENS_JSON is empty: /metrics /stats /dlq /dlq/replay will fail closed';
+      if (config.nodeEnv === 'production' || config.env === 'production') {
+        logger.error(`${msg} — refusing to boot in production`);
+        process.exit(1);
+      }
+      logger.warn(msg);
+    }
+
     // 1. Schema authority check (fail fast — no runtime DDL).
     await verifySchemaVersion();
+
+    // 1b. Redis transport check: without BullMQ the API cannot enqueue, so an
+    // API that boots deaf would ack nothing durably — fail fast instead.
+    const redis = await pingRedis(5000);
+    if (!redis.ok) {
+      logger.error({ error: redis.error }, 'refusing to boot: redis unreachable');
+      process.exit(1);
+    }
+    logger.info({ latencyMs: redis.latencyMs }, 'redis reachable');
 
     // 2. Instance map validation.
     const { map, warnings } = getValidatedMapping();

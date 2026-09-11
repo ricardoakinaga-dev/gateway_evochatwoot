@@ -102,9 +102,16 @@ sequenceDiagram
 
 ```text
 provider.downloadMedia → validateMediaMeta (allowlist+sniff+size)
-→ storeBuffer (streamed, hashed, internal key) → chatwoot.uploadAttachment
+→ storeBuffer (bounded-buffer ≤ MEDIA_MAX_BYTES, hashed, internal key) → chatwoot.uploadAttachment
 → media_assets attached (idempotent by instance+message+sha)
 ```
+
+> Terminology (§15): inbound Evolution media is **bounded-buffer, not streaming** —
+> the Evolution `getBase64FromMediaMessage` endpoint only exposes base64, so one
+> bounded buffer per job is unavoidable. Bounds: HTTP `maxBodyLength`, pre-decode
+> base64 size guard, post-decode cap, `MEDIA_WORKER_CONCURRENCY=2` (see load
+> evidence in `docs/certification-report.md`). Outbound Chatwoot fetch is likewise
+> bounded-buffer with the same caps + SSRF guard.
 
 Outbound mirrors it: Chatwoot attachment → SSRF-guarded fetch → policy check → provider send.
 

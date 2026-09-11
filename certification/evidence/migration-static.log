@@ -1,0 +1,18 @@
+
+> cvg-gateway@2.0.0 test:migration
+> DATABASE_URL=postgresql://test:***@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' NODE_ENV=test node -r ts-node/register --test --test-reporter=spec "tests/migration/*.test.ts"
+
+✔ migration: files are versioned, ordered, gap-free from 001 (1.389769ms)
+✔ migration: every file is transactional-safe (no bare DDL without IF NOT EXISTS / guards) (0.348768ms)
+✔ migration: drift columns required by runtime exist in migration chain (0.351222ms)
+✔ migration: provider-aware uniqueness constraints exist (0.242761ms)
+✔ migration: 006 intent state machine carries the full §22 status set (0.190954ms)
+✔ migration: chain reaches expected schema version 6 (0.191235ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1101.002424

@@ -24,3 +24,15 @@ and must not be sold as supported.
 Live-provider certification (real Evolution + Chatwoot round-trips for all six media
 types both directions) is tracked in `certification/gates.yaml` as E2E gates and is
 currently NOT VERIFIED pending staging credentials.
+
+## Reliability properties (mechanically proven where infra allows)
+
+| Property | Status | Evidence |
+| -------- | ------ | -------- |
+| Fail-closed idempotency (DB down → no side effect) | proven, no infra needed | `tests/integration/fail-closed.test.ts` |
+| Atomic inbound claim (50-way) | proven live (CI) / harness ready | `tests/integration/idempotency-store.test.ts` |
+| Single sender per outbound message (5-way) | proven live (CI) / harness ready | `tests/integration/outbound-ownership.test.ts` |
+| Crash windows → uncertain, no blind resend | proven live (CI) / harness ready | `tests/integration/crash-window.test.ts` |
+| Custom backoff engaged | proven (unit via BullMQ API + live delayed retry) | `tests/unit/backoff.test.ts`, `tests/integration/queue-roundtrip.test.ts` |
+| DLQ lifecycle + admin-gated force replay | proven (route level everywhere; requeue path live in CI) | `tests/integration/dlq-ops.test.ts` |
+| Worker/API graceful shutdown | harness ready (CI container + dist-spawn suites) | `tests/integration/shutdown.test.ts`, CI container job |

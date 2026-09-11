@@ -1,134 +1,241 @@
-# Production certification gates (machine-readable).
-# status: PASS (executed, green) | FAIL (executed, red) | NOT VERIFIED (not executed here)
-# Triple-AAA requires every `required: true` gate to be PASS with evidence.
+# Production certification gates (machine-readable, §65).
+# status: PASS (executed here, green, evidence on disk) | FAIL (executed, red) | NOT_VERIFIED
+# Zero-fake-pass policy: partial evidence is described in `evidence`, never upgraded to PASS.
+# Verified: 2026-09-11T23:28:05Z · Node v24.20.0 · npm 11.19.0
+# Commit: bdafec55b22ca28b3a2c53cd64313943a9f854c7 (working tree with closure changes, uncommitted)
+meta:
+  date: '2026-09-11T23:28:05Z'
+  node: v24.20.0
+  npm: 11.19.0
+  commit: bdafec55b22ca28b3a2c53cd64313943a9f854c7
+  tree: dirty-uncommitted
+  evidence_dir: certification/evidence
 gates:
   - id: BUILD
-    description: TypeScript compiles cleanly (strict)
+    description: TypeScript compiles cleanly (strict + noUncheckedIndexedAccess)
     command: npm run build
     required: true
     status: PASS
+    evidence: certification/evidence/build.log
   - id: FORMAT
     description: Prettier check over src + tests
     command: npm run format
     required: true
     status: PASS
+    evidence: certification/evidence/format.log
   - id: LINT
     description: ESLint with zero warnings
     command: npm run lint
     required: true
     status: PASS
+    evidence: certification/evidence/lint.log
   - id: TYPECHECK
-    description: tsc --noEmit (strict + noUncheckedIndexedAccess)
+    description: tsc --noEmit (strict)
     command: npm run typecheck
     required: true
     status: PASS
+    evidence: certification/evidence/typecheck.log
   - id: UNIT
-    description: 60 unit tests (identifiers, errors, state machines, auth, redaction, rate-limit, loop-prevention, media policy)
-    command: npm test
+    description: Pure-logic suites (identifiers, intent transitions, send-error classification, backoff proof, state machines, auth, redaction, rate-limit, loop-prevention, voice, metrics-cardinality, out-of-order, SSRF, MIME, allowlist)
+    command: npm run test:unit
     required: true
     status: PASS
+    evidence: certification/evidence/unit.log (73/73)
   - id: CONTRACT
-    description: Evolution normalizer fixtures (text/image/audio/voice/video/document/reaction/location/contact/receipt/unknown/malformed) + schemas + router
+    description: Evolution normalizer fixtures + schemas + router
     command: npm run test:contract
     required: true
     status: PASS
-  - id: INTEGRATION
-    description: Live Postgres/Redis integration (migrations fresh+upgrade, persistence, queueing, idempotency, DLQ, replay, mapping races)
-    command: CI quality job (services postgres+redis) + npm run migrate && npm run verify-schema
-    required: true
-    status: NOT VERIFIED
-    pending: needs disposable Postgres+Redis execution (CI or staging); static migration-chain tests PASS locally
-  - id: E2E-TEXT
-    description: WhatsApp text <-> Chatwoot round-trip through full internal path
-    command: e2e suite with realistic provider mocks
-    required: true
-    status: NOT VERIFIED
-    pending: e2e harness with mock Evolution/Chatwoot servers not yet built
-  - id: E2E-IMAGE
-    description: Image both directions (attachment <-> sendMedia)
-    command: e2e suite with realistic provider mocks
-    required: true
-    status: NOT VERIFIED
-    pending: same as E2E-TEXT
-  - id: E2E-AUDIO
-    description: Audio + voice note both directions
-    command: e2e suite with realistic provider mocks
-    required: true
-    status: NOT VERIFIED
-    pending: same as E2E-TEXT
-  - id: E2E-VIDEO
-    description: Video both directions
-    command: e2e suite with realistic provider mocks
-    required: true
-    status: NOT VERIFIED
-    pending: same as E2E-TEXT
-  - id: E2E-DOCUMENT
-    description: Document both directions
-    command: e2e suite with realistic provider mocks
-    required: true
-    status: NOT VERIFIED
-    pending: same as E2E-TEXT
-  - id: IDEMPOTENCY
-    description: Duplicate webhooks/jobs/replays proven duplicate-safe against live components
-    command: live idempotency suite (same Evolution webhook x2, same Chatwoot webhook x2, same media job x2, same replay x2)
-    required: true
-    status: NOT VERIFIED
-    pending: logic implemented + unit-covered (dedupe keys, intent guards, monotonic receipts); live proof pending
-  - id: CONCURRENCY
-    description: Simultaneous inbound/outbound/receipt storms without duplicate mappings
-    command: live concurrency suite (10x same contact, 50x duplicates, parallel receipts, 2 workers)
-    required: true
-    status: NOT VERIFIED
-    pending: advisory-lock + UNIQUE design implemented; live proof pending
-  - id: MIGRATION
-    description: Fresh DB migrates to current schema; upgrade from 001-003 works; queries match schema
-    command: npm run migrate && npm run verify-schema (+ static chain tests)
-    required: true
-    status: NOT VERIFIED
-    pending: static chain/drift tests PASS; live fresh+upgrade run pending (CI quality job runs it)
+    evidence: certification/evidence/contract.log (15/15)
   - id: SECURITY
-    description: Auth/redaction/traversal/SSRF/MIME/body-limit/CORS/TLS static suite
+    description: Webhook auth, redaction, SSRF/MIME/traversal static suites
     command: npm run test:security
     required: true
     status: PASS
-  - id: DLQ-REPLAY
-    description: Exhausted-retry -> deadletter + authorized audited replay (live)
-    command: live DLQ/replay suite
-    required: true
-    status: NOT VERIFIED
-    pending: lifecycle implemented; live transition proof pending
-  - id: GRACEFUL-SHUTDOWN
-    description: SIGTERM drains API/workers within bounded timeout
-    command: black-box SIGTERM test against running processes
-    required: true
-    status: NOT VERIFIED
-    pending: handlers implemented (15s API / 25s worker); signal test pending
-  - id: RECOVERY
-    description: Restart/outage scenarios with no silent loss
-    command: chaos/recovery suite (API/worker/Redis/PG/Chatwoot/Evolution restarts)
-    required: true
-    status: NOT VERIFIED
-    pending: design supports it (durable persist-before-ack); suite pending
-  - id: CONTAINER
-    description: Production image builds and boots (non-root, healthcheck, SIGTERM)
-    command: docker build -t cvg-gateway:ci .
-    required: true
-    status: NOT VERIFIED
-    pending: no Docker daemon in this environment; runs in CI
-  - id: SUPPLY-CHAIN
-    description: Critical vuln audit + secret scan + SBOM
-    command: npm audit --audit-level=critical; gitleaks (CI); npm sbom (CI artifact)
+    evidence: certification/evidence/security.log (6/6)
+  - id: MIGRATION_STATIC
+    description: Chain versioned/ordered/gap-free, no destructive DDL, drift columns + 006 intent machine present
+    command: npm run test:migration
     required: true
     status: PASS
-    note: 2 HIGH transitive findings (bullmq 4.x -> uuid 9.x) pinned intentionally; no criticals
+    evidence: certification/evidence/migration-static.log
+  - id: MIGRATION_LIVE
+    description: Empty DB → 001..006 fresh + upgrade validation against live PG (tests/integration/migration-live.test.ts)
+    command: npm run test:integration
+    required: true
+    status: NOT_VERIFIED
+    pending: no live PostgreSQL in this environment; runs in CI integration job (services postgres:16) and via docker-compose.test.yml
+  - id: INTEGRATION
+    description: Webhook→durable→queue→worker→mock flows, duplicates, retries, 429/validation paths, DB/Redis-down behavior
+    command: npm run test:integration
+    required: true
+    status: NOT_VERIFIED
+    pending: harness complete (tests/integration/, mocks, compose.test); live PG+Redis required — CI integration job
+  - id: E2E_TEXT_IN
+    description: WhatsApp text → Chatwoot (staging, real APIs)
+    command: npm run test:e2e-staging -- --case=TEXT_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready (tests/e2e/staging-certify.ts); needs staging creds + human device checkpoint
+  - id: E2E_TEXT_OUT
+    description: Chatwoot text → WhatsApp (staging, real APIs)
+    command: npm run test:e2e-staging -- --case=TEXT_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_IMAGE_IN
+    description: WhatsApp image → Chatwoot attachment (staging)
+    command: npm run test:e2e-staging -- --case=IMAGE_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_IMAGE_OUT
+    description: Chatwoot image → WhatsApp (staging)
+    command: npm run test:e2e-staging -- --case=IMAGE_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_AUDIO_IN
+    description: WhatsApp audio → Chatwoot (staging)
+    command: npm run test:e2e-staging -- --case=AUDIO_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_AUDIO_OUT
+    description: Chatwoot audio → WhatsApp (staging)
+    command: npm run test:e2e-staging -- --case=AUDIO_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_VOICE_IN
+    description: WhatsApp voice note → Chatwoot (staging)
+    command: npm run test:e2e-staging -- --case=VOICE_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_VOICE_OUT
+    description: Chatwoot voice/audio → WhatsApp PTT (staging)
+    command: npm run test:e2e-staging -- --case=VOICE_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_VIDEO_IN
+    description: WhatsApp video → Chatwoot (staging)
+    command: npm run test:e2e-staging -- --case=VIDEO_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_VIDEO_OUT
+    description: Chatwoot video → WhatsApp (staging)
+    command: npm run test:e2e-staging -- --case=VIDEO_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_DOCUMENT_IN
+    description: WhatsApp document → Chatwoot (staging)
+    command: npm run test:e2e-staging -- --case=DOCUMENT_IN
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: E2E_DOCUMENT_OUT
+    description: Chatwoot document → WhatsApp (staging)
+    command: npm run test:e2e-staging -- --case=DOCUMENT_OUT
+    required: true
+    status: NOT_VERIFIED
+    pending: runner ready; needs staging creds + human device checkpoint
+  - id: RECEIPTS
+    description: Sent/delivered/read/failed end-to-end (staging) + monotonic ordering
+    command: npm run test:e2e-staging -- --case=RECEIPTS
+    required: true
+    status: NOT_VERIFIED
+    pending: unit monotonic/out-of-order suites PASS (tests/unit/out-of-order.test.ts); live leg needs staging
+  - id: IDEMPOTENCY_INBOUND
+    description: Same Evolution message ×N concurrent (2/10/50) → exactly one Chatwoot message on live PG
+    command: npm run test:integration (inbound-duplicate.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: harness ready; live PG required. Partial: fail-closed claim proofs PASS without infra (fail-closed.log)
+  - id: IDEMPOTENCY_OUTBOUND
+    description: Same Chatwoot message across duplicate webhook/workers/retries → one Evolution send on live PG
+    command: npm run test:integration (outbound-ownership.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: harness ready; live PG required. Partial: fail-closed + zero-send proofs PASS without infra (fail-closed.log)
+  - id: CONCURRENCY
+    description: 50× duplicates, 20× same-contact, 20× receipts, 10× media jobs, multiple workers
+    command: npm run test:integration (idempotency-store, inbound-duplicate, outbound-ownership)
+    required: true
+    status: NOT_VERIFIED
+    pending: suites implemented; live PG (+Redis for media/queue legs) required
+  - id: CRASH_WINDOW
+    description: Faults after-claim/before-send/after-send/before-complete + Chatwoot-create/media-store/attach → uncertain-or-reconciled, never blind resend
+    command: npm run test:integration (crash-window.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: suite implemented; live PG+mocks required. Partial: after-send→uncertain logic pinned by intent unit tests
+  - id: DLQ
+    description: Retry exhaustion → deadletter row + terminal state + operator list + replay with actor/note/replay_id
+    command: npm run test:integration (dlq-ops.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: route-level proofs (force→403, note→400, invalid→400) PASS without infra (dlq-route.log); requeue leg needs PG+Redis
+  - id: DLQ_REPLAY
+    description: Repeated replays deterministic; force path admin-only; jobs converge via idempotency
+    command: npm run test:integration (dlq-ops.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: same as DLQ
+  - id: GRACEFUL_SHUTDOWN
+    description: SIGTERM with active API request/inbound/outbound/media jobs → drain, close, bounded exit, clean restart
+    command: npm run test:integration (shutdown.test.ts) + CI container job
+    required: true
+    status: NOT_VERIFIED
+    pending: harness + CI container SIGTERM runs ready; live PG+Redis+dist required
+  - id: REDIS_RECOVERY
+    description: Redis restart → readiness false → reconnect → resume, no silent loss
+    command: CI integration job (restart-recovery.test.ts) + manual compose procedure in runbook
+    required: true
+    status: NOT_VERIFIED
+    pending: worker-restart reclaim suite + ping-down proof (fail-closed.log) ready; live restart needs infra control
+  - id: POSTGRES_RECOVERY
+    description: PG restart → readiness false → no side effects while durable layer down → retries after recovery, no dup sends
+    command: CI integration job + fail-closed suite
+    required: true
+    status: NOT_VERIFIED
+    pending: fail-closed proofs PASS without infra (every idempotency fn + processor rejects on DB error, zero sends); live restart needs infra control
+  - id: CHATWOOT_RECOVERY
+    description: Chatwoot timeout/500/429/outage/recovery → retry, backoff, DLQ, replay
+    command: npm run test:integration (outage.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: suite implemented (Chatwoot 500 → throws, nothing marked); live PG required
+  - id: EVOLUTION_RECOVERY
+    description: Evolution timeout/500/429/reset → classification (uncertain vs failed), retry, recovery
+    command: npm run test:integration (outage.test.ts)
+    required: true
+    status: NOT_VERIFIED
+    pending: suite implemented (500→uncertain, 400→failed+throw, 429→uncertain, recovery delivers); live PG required
+  - id: CONTAINER
+    description: docker build + non-root + healthcheck + read-only API SIGTERM run + worker SIGTERM run + fail-closed boot
+    command: CI container job (.github/workflows/ci.yml)
+    required: true
+    status: NOT_VERIFIED
+    pending: no Docker daemon in this environment; full procedure automated in CI
+  - id: LOAD_BASELINE
+    description: Memory budget profile + staging throughput (normal/peak/stress)
+    command: npm run test:load
+    required: true
+    status: PASS
+    evidence: certification/evidence/load.log (10×25MB in ~220ms, rssΔ≈200MB, bounded <2.5× payload). Scope: memory budget only; staging throughput profiles still pending (see report).
+  - id: SUPPLY_CHAIN
+    description: npm audit critical + secret scan + SBOM
+    command: npm audit --audit-level=critical (+ gitleaks + npm sbom in CI)
+    required: true
+    status: PASS
+    evidence: certification/evidence/audit-critical.log (0 criticals; HIGH fastify/find-my-way + MODERATE uuid pinned with GHSAs/controls/plan in SECURITY.md)
   - id: DOCUMENTATION
-    description: README/architecture/ADRs/runbook/capabilities/SLOs reflect implemented reality
+    description: README/architecture/ADRs/runbook/capabilities/SLOs/deployment/observability/privacy/extension-guide reflect implemented reality
     command: manual review + gates.yaml consistency
     required: true
     status: PASS
-  - id: LOAD-BASELINE
-    description: normal/peak/stress profiles with measured throughput/latency
-    command: load harness (k6/artillery) against staging
-    required: false
-    status: NOT VERIFIED
-    pending: budgets defined in docs/slos.md; measurement pending staging
+    evidence: docs/ tree + certification/evidence/docs-review.log

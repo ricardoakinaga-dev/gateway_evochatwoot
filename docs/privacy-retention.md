@@ -13,11 +13,19 @@ role-based access.
 | DLQ + replay history | 365 days | `RETENTION_DLQ_DAYS` |
 | Application logs | per log pipeline (recommend ≤ 90 days) | infra setting |
 
-Enforce with scheduled `DELETE … WHERE created_at < NOW() - INTERVAL` jobs owned by
-the operator (no automatic purge ships enabled by default — enable deliberately and
-verify replicas first). Media files on disk must be deleted together with their
-`media_assets` rows (orphan sweep: `npm run maintenance -- cleanup-media-temp` covers
-temp; full-asset GC follows the same `RETENTION_MEDIA_DAYS` window).
+Enforced by the maintenance CLI (§61 — dry-run first, explicit `--yes` to apply;
+same validated config, structured logs, no secrets):
+
+```bash
+npm run maintenance -- retention-cleanup            # dry-run report (default)
+npm run maintenance -- retention-cleanup --apply --yes   # destructive: purge old replay_audit → resolved DLQ → unreferenced raw_events → media rows+files
+```
+
+Order is FK-safe (DLQ/replay rows reference `raw_events`, so they go first;
+`raw_events` still referenced by live DLQ rows are kept). Media files on disk are
+deleted together with their `media_assets` rows (traversal-safe); temp orphans via
+`cleanup-media-temp`. No automatic purge runs on a timer — schedule deliberately
+(cron/systemd) after verifying replicas.
 
 ## Operator responsibilities
 

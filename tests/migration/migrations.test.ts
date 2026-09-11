@@ -58,3 +58,19 @@ test('migration: provider-aware uniqueness constraints exist', () => {
   assert.ok(all.includes('uq_conv_provider_instance_jid_inbox'));
   assert.ok(all.includes('uq_msg_provider_identity'));
 });
+
+test('migration: 006 intent state machine carries the full §22 status set', () => {
+  const sql = readFileSync(path.join(DIR, '006_intent_state_machine.sql'), 'utf8');
+  for (const s of ['pending', 'claimed', 'sending', 'provider_accepted', 'sent', 'failed', 'uncertain', 'deadletter']) {
+    assert.ok(sql.includes(`'${s}'`), `006 missing intent status: ${s}`);
+  }
+  assert.ok(sql.includes('provider_accepted_at'), '006 missing provider_accepted_at');
+  assert.ok(sql.includes('uncertain_reason'), '006 missing uncertain_reason');
+  assert.ok(sql.includes('idx_outbound_intents_status_updated'), '006 missing reconciler index');
+});
+
+test('migration: chain reaches expected schema version 6', () => {
+  const files = discoverMigrations(DIR);
+  const max = Math.max(...files.map((f) => f.version));
+  assert.ok(max >= 6, `expected chain >= 006, got max ${max}`);
+});

@@ -1,0 +1,6 @@
+
+> cvg-gateway@2.0.0 format
+> prettier --check "src/**/*.ts" "tests/**/*.ts"
+
+Checking formatting...
+All matched files use Prettier code style!

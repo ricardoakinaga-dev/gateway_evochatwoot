@@ -48,6 +48,28 @@ export function normalizeContact(rawJid: string): {
 }
 
 /**
+ * Derive E.164 phone from ANY raw JID (device suffixes handled). Central path
+ * for JID → phone (§18); provider adapters and processors must use this
+ * instead of ad-hoc `split('@')[0]`.
+ */
+export function phoneFromJid(rawJid: string): string | null {
+  const parsed = normalizeJid(rawJid);
+  if (!parsed) return null;
+  return phoneFromJidUser(parsed.user);
+}
+
+/**
+ * Digits-only recipient number for provider send APIs. Prefers normalized JID
+ * parsing; falls back to raw digit extraction so group/status-style IDs still
+ * produce a best-effort recipient instead of crashing.
+ */
+export function toProviderNumber(rawJid: string): string {
+  const parsed = typeof rawJid === 'string' ? normalizeJid(rawJid) : null;
+  if (parsed && /^\d+$/.test(parsed.user)) return parsed.user;
+  return (rawJid ?? '').toString().replace(/\D/g, '');
+}
+
+/**
  * Deterministic dedupe key. Hash avoids ambiguous concatenation and keeps
  * Redis key length bounded. Format v1: "v1:<sha256(provider|instance|id|kind|direction)>".
  */

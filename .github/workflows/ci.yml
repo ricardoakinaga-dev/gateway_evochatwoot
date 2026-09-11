@@ -73,6 +73,185 @@ jobs:
       - name: Container build
         run: docker build -t cvg-gateway:ci .
 
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: gateway
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gateway"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://gateway:password@localhost:5432/gateway
+      REDIS_URL: redis://localhost:6379
+      EVOLUTION_BASE_URL: https://evolution.example.com
+      EVOLUTION_API_KEY: ci-test-key-12345678
+      WEBHOOK_SECRET_EVOLUTION: ci-secret-evolution
+      CHATWOOT_BASE_URL: https://chatwoot.example.com
+      CHATWOOT_ACCOUNT_ID: '1'
+      CHATWOOT_API_TOKEN: ci-test-token-12345678
+      WEBHOOK_SECRET_CHATWOOT: ci-secret-chatwoot
+      INSTANCE_INBOX_MAP_JSON: '{"cvgbot":1}'
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.17.0'
+          cache: npm
+
+      - name: Install (deterministic)
+        run: npm ci --no-audit --no-fund
+
+      - name: Migrate (fresh disposable DB)
+        run: npm run migrate
+
+      - name: Verify schema
+        run: npm run verify-schema
+
+      - name: Build (dist required by shutdown suite)
+        run: npm run build
+
+      - name: Integration suites (real PG + Redis + mocks)
+        run: npm run test:integration
+
+      - name: Load profile (memory budget)
+        run: npm run test:load
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: gateway
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gateway"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://gateway:password@localhost:5432/gateway
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.17.0'
+          cache: npm
+
+      - name: Install (deterministic, for migrate)
+        run: npm ci --no-audit --no-fund
+
+      - name: Migrate (disposable DB)
+        run: npm run migrate
+        env:
+          DATABASE_URL: postgresql://gateway:password@localhost:5432/gateway
+          REDIS_URL: redis://localhost:6379
+          EVOLUTION_BASE_URL: https://evolution.example.com
+          EVOLUTION_API_KEY: ci-test-key-12345678
+          WEBHOOK_SECRET_EVOLUTION: ci-secret-evolution
+          CHATWOOT_BASE_URL: https://chatwoot.example.com
+          CHATWOOT_ACCOUNT_ID: '1'
+          CHATWOOT_API_TOKEN: ci-test-token-12345678
+          WEBHOOK_SECRET_CHATWOOT: ci-secret-chatwoot
+          INSTANCE_INBOX_MAP_JSON: '{"cvgbot":1}'
+          NODE_ENV: test
+
+      - name: Build image
+        run: docker build -t cvg-gateway:ci .
+
+      - name: Assert non-root user + healthcheck
+        run: |
+          docker run --rm --entrypoint id cvg-gateway:ci
+          docker inspect cvg-gateway:ci --format '{{.Config.User}} {{json .Config.Healthcheck}}' | tee inspect.out
+          grep -q '"gateway"' inspect.out || (echo "expected USER gateway" && exit 1)
+          grep -q -i health inspect.out || (echo "expected HEALTHCHECK" && exit 1)
+
+      - name: Fail-closed boot (unreachable DB must refuse to start)
+        run: |
+          docker run --rm --network=host \
+            -e DATABASE_URL=postgresql://gateway:password@localhost:9/gateway \
+            -e REDIS_URL=redis://localhost:6379 \
+            -e EVOLUTION_BASE_URL=https://evolution.example.com \
+            -e EVOLUTION_API_KEY=ci-test-key-12345678 \
+            -e WEBHOOK_SECRET_EVOLUTION=ci-secret-evolution \
+            -e CHATWOOT_BASE_URL=https://chatwoot.example.com \
+            -e CHATWOOT_ACCOUNT_ID=1 \
+            -e CHATWOOT_API_TOKEN=ci-test-token-12345678 \
+            -e WEBHOOK_SECRET_CHATWOOT=ci-secret-chatwoot \
+            -e INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' \
+            -e OPS_TOKENS_JSON='{}' \
+            -e NODE_ENV=test \
+            cvg-gateway:ci; code=$?; echo "exit=$code"; test "$code" -ne 0
+
+      - name: API serves /health then exits 0 on SIGTERM (read-only fs)
+        run: |
+          docker run -d --rm --network=host --read-only --tmpfs /tmp \
+            -v gateway-media-ci:/data/media \
+            -e PORT=18081 \
+            -e DATABASE_URL=postgresql://gateway:password@localhost:5432/gateway \
+            -e REDIS_URL=redis://localhost:6379 \
+            -e EVOLUTION_BASE_URL=https://evolution.example.com \
+            -e EVOLUTION_API_KEY=ci-test-key-12345678 \
+            -e WEBHOOK_SECRET_EVOLUTION=ci-secret-evolution \
+            -e CHATWOOT_BASE_URL=https://chatwoot.example.com \
+            -e CHATWOOT_ACCOUNT_ID=1 \
+            -e CHATWOOT_API_TOKEN=ci-test-token-12345678 \
+            -e WEBHOOK_SECRET_CHATWOOT=ci-secret-chatwoot \
+            -e INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' \
+            -e OPS_TOKENS_JSON='{}' \
+            -e NODE_ENV=test \
+            --name gw-api-ci cvg-gateway:ci
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:18081/health && break || sleep 1; done
+          curl -sf http://127.0.0.1:18081/health
+          time docker stop -t 20 gw-api-ci
+          docker volume rm gateway-media-ci || true
+
+      - name: Worker boots then exits 0 on SIGTERM
+        run: |
+          docker run -d --rm --network=host \
+            -v gateway-media-ci:/data/media \
+            -e DATABASE_URL=postgresql://gateway:password@localhost:5432/gateway \
+            -e REDIS_URL=redis://localhost:6379 \
+            -e EVOLUTION_BASE_URL=https://evolution.example.com \
+            -e EVOLUTION_API_KEY=ci-test-key-12345678 \
+            -e WEBHOOK_SECRET_EVOLUTION=ci-secret-evolution \
+            -e CHATWOOT_BASE_URL=https://chatwoot.example.com \
+            -e CHATWOOT_ACCOUNT_ID=1 \
+            -e CHATWOOT_API_TOKEN=ci-test-token-12345678 \
+            -e WEBHOOK_SECRET_CHATWOOT=ci-secret-chatwoot \
+            -e INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' \
+            -e OPS_TOKENS_JSON='{}' \
+            -e NODE_ENV=test \
+            --entrypoint sh --name gw-worker-ci cvg-gateway:ci -c "node dist/worker.js"
+          for i in $(seq 1 60); do docker logs gw-worker-ci 2>&1 | grep -q "worker active" && break || sleep 1; done
+          docker logs gw-worker-ci 2>&1 | grep -q "worker active"
+          time docker stop -t 30 gw-worker-ci
+          docker volume rm gateway-media-ci || true
+
   supply-chain:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -88,9 +267,10 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Dependency audit (critical)
-        # critical-only: 2 HIGH transitive findings (bullmq 4.x -> uuid 9.x) are
-        # pinned intentionally — bullmq 5.x is a breaking major needing compat
-        # testing (see docs/certification-report.md residual risks).
+        # critical-only: HIGH findings are fastify 4.x + find-my-way (fix = fastify
+        # v5 major, breaking) and MODERATE uuid via bullmq 4.x (fix = bullmq 5.x,
+        # breaking). Pinned intentionally — see docs/certification-report.md
+        # supply-chain evidence for exact GHSAs, exploitability and upgrade plan.
         run: npm audit --audit-level=critical
 
       - name: Secret scan (gitleaks)

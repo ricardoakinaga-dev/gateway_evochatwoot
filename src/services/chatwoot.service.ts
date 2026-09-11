@@ -145,6 +145,36 @@ export class ChatwootService {
     return data.id;
   }
 
+  /**
+   * Side-effect reconciliation (§20): find a gateway-created message by the
+   * stable original provider message id stored in content_attributes.
+   * Used on job retry/replay BEFORE creating a new message, so a crash between
+   * Chatwoot-create and mapping-save does not duplicate. Throws on transport
+   * failure (caller fails closed and retries later). Returns null when absent.
+   * Residual limit: Chatwoot has no native idempotent-create; two concurrent
+   * FIRST attempts are serialized by the inbound advisory lock instead.
+   */
+  async findMessageByOriginalId(conversationId: number, originalMessageId: string): Promise<number | null> {
+    const res = await this.client.get(accountPath(`/conversations/${conversationId}/messages`));
+    const data = res.data as unknown;
+    const list: Array<Record<string, unknown>> = Array.isArray(data)
+      ? (data as Array<Record<string, unknown>>)
+      : Array.isArray((data as { payload?: unknown }).payload)
+        ? ((data as { payload: Array<Record<string, unknown>> }).payload as Array<Record<string, unknown>>)
+        : Array.isArray((data as { data?: { payload?: unknown } }).data?.payload)
+          ? ((data as { data: { payload: Array<Record<string, unknown>> } }).data.payload as Array<
+              Record<string, unknown>
+            >)
+          : [];
+    for (const m of list.slice(-50)) {
+      const attrs = (m['content_attributes'] ?? m['contentAttributes']) as Record<string, unknown> | undefined;
+      if (attrs && attrs['original_message_id'] === originalMessageId && typeof m['id'] === 'number') {
+        return m['id'] as number;
+      }
+    }
+    return null;
+  }
+
   async uploadAttachment(
     conversationId: number,
     buffer: Buffer,
@@ -156,6 +186,10 @@ export class ChatwootService {
     form.append('message_type', 'incoming');
     form.append('private', 'false');
     form.append('content_attributes[source]', GATEWAY_ORIGIN_MARKER);
+    // Stable original id (§20): lets retries reconcile instead of duplicating.
+    if (opts?.originalMessageId) {
+      form.append('content_attributes[original_message_id]', opts.originalMessageId);
+    }
     form.append('attachments[]', buffer, filename);
     const res = await this.client.post(accountPath(`/conversations/${conversationId}/messages`), form, {
       headers: { ...form.getHeaders(), api_access_token: config.chatwootApiToken },

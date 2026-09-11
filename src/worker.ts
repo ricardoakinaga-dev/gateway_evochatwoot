@@ -20,6 +20,8 @@ import { safeErrorSummary } from './security/redaction';
 import { metrics } from './infrastructure/metrics';
 
 const workers: Worker[] = [];
+// Queues created outside the workers array (monitor repeat queue) — closed on shutdown (§42).
+const extraQueues: Array<{ close: () => Promise<void> }> = [];
 let shuttingDown = false;
 
 function wrapProcessor(
@@ -81,6 +83,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
   force.unref();
   try {
     await Promise.all(workers.map((w) => w.close()));
+    await Promise.allSettled(extraQueues.map((q) => q.close()));
     await closeQueues();
     await closePool();
     logger.info('worker shutdown complete');
@@ -99,11 +102,16 @@ const startWorker = async (): Promise<void> => {
     logger.info('gateway worker starting');
     await verifySchemaVersion();
     const connection = getRedisConnection();
+    // NOTE (§41): BullMQ v4 resolves `backoff: {type:'custom'}` via the QUEUE's
+    // opts.settings.backoffStrategy (see queue.service lazyQueue). The Worker-level
+    // settings below are kept for forward-compatibility only.
     const workerOptions = {
       connection,
       concurrency: config.workerConcurrency,
       settings: { backoffStrategy: (attemptsMade: number) => computeBackoffDelay(attemptsMade) },
     };
+    // Media jobs hold full bounded buffers in memory → separate low concurrency (§16).
+    const mediaOptions = { ...workerOptions, concurrency: config.mediaWorkerConcurrency };
 
     workers.push(
       new Worker(
@@ -125,7 +133,7 @@ const startWorker = async (): Promise<void> => {
         new Worker(
           QUEUE_NAMES.media,
           wrapProcessor('media', mediaProcessor as (job: Job) => Promise<unknown>),
-          workerOptions,
+          mediaOptions,
         ),
       );
     } else {
@@ -145,6 +153,7 @@ const startWorker = async (): Promise<void> => {
       logger.info('instance monitor enabled');
       const { Queue } = await import('bullmq');
       const monitorQueue = new Queue('monitor', { connection });
+      extraQueues.push(monitorQueue);
       await monitorQueue.add(
         'poll',
         {},

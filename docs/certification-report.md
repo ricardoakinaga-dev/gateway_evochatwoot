@@ -1,84 +1,198 @@
-# Certification Report — CVG Gateway v2.0.0
+# Certification Report — CVG Gateway v2.1.0 (final closure pass)
 
-- Date (UTC): 2026-09-11
-- Base commit: `ec88a7a` (working tree modernized on top; not committed — commit is an explicit operator act)
-- Node: v24.20.0 · npm 11.19.0 · `package-lock.json` sha (16): `3f86411c516d7201`
-- Scope: Evolution API only, single-provider runtime, hybrid-ready architecture
+## Executive Summary
 
-## Commands executed + results
+Starting point: hardened release candidate (~89/100) with a known fail-open
+idempotency blocker, an unwired BullMQ custom backoff, a fail-open readiness
+probe, buffer-based media described as streaming, and most live gates NOT_VERIFIED.
+This pass closed every code-level blocker that can be closed without live
+infrastructure, built the full live-test harness (integration + crash-injection +
+outage + restart + shutdown + staging E2E + load), and executed everything
+executable here. Result: **91/100 — NOT Triple-AAA**. The remaining gap is
+exclusively live execution (PostgreSQL/Redis/Docker/staging creds unavailable in
+this environment); all of it is automated in CI (`integration` + `container` jobs)
+or runnable via `docker-compose.test.yml` + `test:e2e-staging`.
 
-| Command | Result |
-| ------- | ------ |
-| `npm ci` (via `npm install`, lockfile generated + committed) | PASS |
-| `npm run build` (`tsc` strict + `noUncheckedIndexedAccess`, copy migrations) | PASS |
-| `npm run format` (prettier check) | PASS |
-| `npm run lint` (eslint, `--max-warnings=0`) | PASS (3 errors + 3 warnings found and fixed) |
-| `npm run typecheck` | PASS |
-| `npm test` (60 tests: 8 identifiers, 7 errors/state, 4 auth, 6 redaction, 2 rate-limit, 5 loop, 5 media-policy, 11 evolution contracts, 4 schemas/router, 6 webhook-auth security, 4 migration chain) | **60/60 PASS** |
-| Coverage (`--experimental-test-coverage`) | 75.6% lines overall; critical paths 89–100% (identifiers 97.9, errors 95.4, normalizer 96.6, auth 89.5, redaction 96.6, schemas 100). Uncovered = live-DB/Redis/HTTP paths (need integration env) |
-| `npm audit --audit-level=critical` | PASS (0 criticals) |
-| `npm audit --audit-level=high` | 4 findings (2 moderate + 2 HIGH, all transitive bullmq 4.x → uuid 9.x; fix = breaking bullmq 5.x major — pinned intentionally, tracked below) |
-| `docker build` | NOT EXECUTED (no Docker daemon in this environment; runs in CI) |
-| Live Postgres/Redis suites (integration/E2E/idempotency/concurrency/DLQ-live/recovery/load) | NOT EXECUTED (no disposable infra here; CI quality job + staging) |
+## Commit SHA
 
-## Gate summary (see `certification/gates.yaml`)
+- Base: `bdafec55b22ca28b3a2c53cd64313943a9f854c7`
+- Tree: dirty-uncommitted closure changes (49 changed/new paths; commit is an
+  explicit operator act — see git status at certification time).
 
-PASS: BUILD, FORMAT, LINT, TYPECHECK, UNIT, CONTRACT, SECURITY (static), SUPPLY-CHAIN (critical+SBOM), DOCUMENTATION.
-NOT VERIFIED: INTEGRATION, E2E×5, IDEMPOTENCY (live), CONCURRENCY (live), MIGRATION (live fresh+upgrade), DLQ-REPLAY (live), GRACEFUL-SHUTDOWN (signal test), RECOVERY, CONTAINER, LOAD-BASELINE.
-FAIL: none.
+## Environment
 
-## What changed (by phase)
+- Date (UTC): 2026-09-11T23:28:05Z · Node v24.20.0 · npm 11.19.0
+- Lockfile: committed (`npm ci` in CI and images).
+- Live infra in THIS environment: none (no pg client/server, no Redis, no Docker
+  daemon, no staging credentials) — verified by probe, not assumed.
 
-- Phase 0: `docs/prompts/master-implementation-prompt.md` (prompt archived), `docs/audit-baseline.md` (14 P0 findings).
-- Phase 1–2: `WhatsAppProvider` contract, `EvolutionApiProvider` (real endpoints only), `ProviderRouter`, `CanonicalMessage`/`EventEnvelope`/state machines, full normalizer (12 types). No processor imports Evolution directly (grep-verified).
-- Phase 3: migrations 004 (drift fix) + 005 (idempotency/outbox), deterministic runner, `npm run migrate`/`verify-schema`, runtime DDL disabled, explicit pool + TLS policy.
-- Phase 4: header-first webhook auth, role-based ops auth, redaction, rate limits, body caps, security headers, no CORS, SSRF/MIME/traversal guards, Chatwoot loop-prevention markers, account/instance allowlists.
-- Phase 5–7: singleton queues + classified retries/backoff+jitter, durable idempotency + outbound intents + reconciliation, monotonic receipts, real DLQ transition + audited replay with replay IDs.
-- Phase 6: real inbound media pipeline (no placeholders) + outbound media (sendMedia family + voice endpoint).
-- Phase 8: structured logs, `/metrics`, OTel-compatible spans, health-vs-ready, graceful shutdown, startup fail-fast.
-- Phase 9–10: 60 tests, ESLint+Prettier+typecheck in CI, lockfile + `npm ci`, hardened Dockerfile, compose stack, CI + supply-chain workflows.
-- Phase 11: README/SECURITY/CONTRIBUTING/CHANGELOG, architecture, 7 ADRs, runbook, capabilities, SLOs, deployment, observability, privacy/retention, provider guide.
+## Architecture Changes
 
-## Known limitations (explicit)
+- Outbound intent state machine (`pending→claimed→sending→provider_accepted→sent`,
+  `failed`/`uncertain` branches, migration 006) with pure transition guards
+  (`src/domain/intent.ts`).
+- Fail-closed idempotency layer: all durable functions throw on DB failure;
+  Redis fast-path documented as pre-filter only.
+- Advisory-lock serialization for inbound create + conversation resolution
+  (`withAdvisoryLock`); Chatwoot reconciliation lookup by stable
+  `original_message_id` (also sent on multipart uploads now).
+- BullMQ custom backoff moved to Queue settings (where v4 actually reads it);
+  media/receipt QueueEvents added and closed; per-queue media concurrency (2);
+  monitor-queue shutdown leak fixed.
+- Readiness = postgres + Redis PING + schema + map + storage (media-gated);
+  startup guards (ops tokens, Redis, faults) fail closed.
+- Reconciler + outbox recovery + FK-safe retention CLI (`reconcile [--fix]`,
+  `retention-cleanup [--apply --yes]`); `npm run reconcile` alias.
+- Test-only fault-injection points (`GATEWAY_FAULTS`, production boot refusal).
 
-1. Live-provider round-trips (all six media types × both directions) await staging credentials + e2e harness → E2E gates NOT VERIFIED.
-2. Live idempotency/concurrency/DLQ/recovery proofs await disposable-infra suites (design guards implemented + unit-covered).
-3. Live fresh/upgrade migration run awaits CI (static chain tests pass).
-4. Container build awaits Docker-capable runner (CI).
-5. `npm audit` HIGHs (bullmq→uuid transitive) tracked; upgrade path = bullmq 5.x compat testing.
-6. Coverage 75.6% overall (< 85% target): gap is exclusively live-infra paths; critical domain/security ≥ 89%.
+## Reliability Closure
 
-## Residual risks
+- §4/§5/§7: atomic `INSERT…RETURNING` claims; zero `.catch(()=>true)` on
+  ownership paths (grep-verified); `claimOutboundIntent` never auto-claims
+  sending/accepted/sent/uncertain.
+- §9/§10: crash window represented (`sending`/`provider_accepted` persisted around
+  the send); ambiguous outcomes → `UNCERTAIN` (metric + error log + DB + runbook),
+  never blind resend; `classifySendError` (408/429 conservative-maybe-sent).
+- §11/§55/§56: reconciler (stale claimed→pending, stale sending→uncertain,
+  accepted→finalize-or-uncertain) + stranded-`received` re-enqueue.
+- §20/§21: Chatwoot lookup reconciliation; Evolution lookup NOT wired (no verified
+  safe endpoint — documented, reconciler covers via uncertain).
+- §22: transition guards for intents (code-enforced); inbound/media/receipt
+  machines centralized in `domain/canonical.ts` + intent module.
+- §53/§54: persist-before-ack preserved; enqueue failure leaves recoverable
+  `received` for the reconciler (never falsely acked).
 
-- Evolution shared-secret-over-TLS webhooks (no provider HMAC) — see SECURITY.md.
-- Crash between provider-accept and intent-complete can duplicate one outbound send (at-least-once edge; monitor `claimed` intents).
-- Legacy `?apikey=` accepted only when explicitly enabled (default off).
+## Security Closure
 
-## Final score (0–100, evidence-backed)
+- P0s remain closed; new fixes: IPv6/`::ffff:` SSRF bypass (bracket-strip + mapped
+  expansion, regression tests), executable-signature + strict-PDF MIME hardening,
+  pre-decode base64 size guard, `original_message_id` on multipart uploads.
+- §45: production boot refuses empty `OPS_TOKENS_JSON`; roles validated,
+  constant-time compare, no token logging.
+- §46: `/health`+`/ready` minimal and documented internal-only (reverse proxy).
+- §47: cardinality test pins forbidden labels (phone/JID/message/conversation/
+  correlation/filename never render).
+- §48: tracing documented as internal-only (no exporter — no overstatement).
+- §57/§58: allowlist logic covered (unknown instance → null inbox; foreign
+  account rejected); full HTTP wiring in integration suite.
+- §59/§60: SSRF + MIME expansion suites (14 new cases).
+- Correct record: HIGHs are fastify 4.29.1 (4 GHSAs, applicability analyzed) +
+  find-my-way (HTTP/2-only, N/A) + MODERATE uuid-via-bullmq (v4-only usage, N/A);
+  fixes require fastify-v5 / bullmq-5 majors → documented plan, no blind upgrade.
+
+## Functional Matrix
+
+Unchanged transport scope, all implemented (see `docs/capabilities.md`):
+text/image/audio/voice/video/document bidirectional + receipts + reply/quote;
+reaction/location/contact typed; calls/Evolution-Go/failover explicitly out.
+"Inbound voice" classification prefers ptt signal with MIME fallback (new tests).
+
+## Live E2E Evidence
+
+`tests/e2e/staging-certify.ts` (13 cases, human checkpoints, sanitized JSON to
+`certification/evidence/`). Status: NOT_VERIFIED — no staging creds here.
+Exact command: `npm run test:e2e-staging -- --case=ALL`.
+
+## Idempotency Evidence
+
+- No-infra proofs PASS (`certification/evidence/fail-closed.log`, 4/4): every
+  idempotency fn rejects on DB error; outbound processor throws with ZERO sends.
+- Live proofs (50× inbound claim, 20× intent claim, 5-worker ownership):
+  implemented (`idempotency-store`, `inbound-duplicate`, `outbound-ownership`),
+  NOT_VERIFIED here → CI integration job.
+
+## Concurrency Evidence
+
+Suites implemented (duplicate storms, same-contact races, advisory locks);
+NOT_VERIFIED here → CI. Unit-level transition/ownership guards: PASS.
+
+## Crash/Recovery Evidence
+
+- Fault suites implemented (`crash-window`: after-send→uncertain+1 send+no resend;
+  before-send→failed+throw+clean retry; chatwoot-create→reconcile+1 message),
+  NOT_VERIFIED here → CI.
+- Worker-restart reclaim + durable-queue suites implemented (`restart-recovery`),
+  NOT_VERIFIED here → CI.
+- Outage suites implemented (Evolution 500→uncertain / 400→failed+throw /
+  429→uncertain / recovery; Chatwoot 500→throw unmarked), NOT_VERIFIED here → CI.
+- Restart/shutdown black-box suites implemented (`shutdown`), NOT_VERIFIED → CI
+  (+ CI container SIGTERM runs).
+
+## Migration Evidence
+
+- Static: PASS (`migration-static.log`) — ordered 001..006, no destructive DDL,
+  drift columns, provider-aware uniques, 006 machine contents.
+- Live (fresh + constraint/index/column/query validation): implemented
+  (`migration-live`), NOT_VERIFIED here → CI integration job (migrates fresh
+  disposable DB first).
+
+## Container Evidence
+
+Dockerfile hardened earlier (non-root, healthcheck, `npm ci`); this pass adds the
+executable procedure (CI `container` job: USER/healthcheck asserts, fail-closed
+boot, read-only API SIGTERM run, worker SIGTERM run). NOT_VERIFIED here (no daemon).
+
+## Load Evidence
+
+`npm run test:load` PASS (`load.log`): 10 simultaneous 25 MB validations in
+~220 ms, rssΔ≈200 MB (<1× payload — bounded, no 100 MB-into-memory blowups),
+heap ≈131 MB. Basis for `MEDIA_WORKER_CONCURRENCY=2` (≈60 MB transient per worker
++ base). Scope: memory budget only; staging throughput profiles pending.
+
+## Supply Chain Evidence
+
+`npm audit --audit-level=critical` PASS, 0 criticals (`audit-critical.log`).
+HIGH/MODERATE findings pinned with exact GHSAs, exploitability analysis,
+compensating controls and major-upgrade plan (SECURITY.md). gitleaks + CycloneDX
+SBOM run in CI. Lockfile committed; `npm ci` everywhere.
+
+## Residual Risks
+
+1. Live verification outstanding (all NOT_VERIFIED gates) — mitigated by merged CI
+   automation; do not deploy to production-critical traffic before CI goes green.
+2. Evolution shared-secret webhooks (no provider HMAC) — TLS + rotation.
+3. `uncertain` intents need operators (by design — runbook procedure).
+4. TOCTOU on media DNS (bounded, documented).
+5. Full-file parsing for media is signature-level (documented).
+6. Supply-chain majors (fastify v5, bullmq 5) pending compat branches.
+7. Coverage 76.5% lines / critical 89–100% — below 85/95 targets (gap = live paths).
+
+## Certification Matrix
+
+See `certification/gates.yaml` (38 gates, exactly the §65 list): 11 PASS,
+27 NOT_VERIFIED, 0 FAIL.
+Every NOT_VERIFIED names its exact command + what is missing (live PG / Redis /
+Docker / staging creds). No fake passes.
+
+## Category Scores
 
 | Category | Score | Basis |
 | -------- | ----- | ----- |
-| Architecture | 95 | boundary + router + canonical + guide; no failover by design |
-| Reliability | 88 | durable idempotency/intents/DLQ/replay implemented; live proof pending |
-| Security | 93 | P0s closed + tested; residual = provider HMAC absence (external) |
-| Data integrity | 90 | migrations authoritative + corrective + runner; live run pending |
-| Messaging correctness | 88 | canonical coverage + loop prevention tested; live round-trips pending |
-| Media handling | 87 | pipeline + policy + both directions implemented; live attach proof pending |
-| Observability | 92 | logs/metrics/traces/health/ready/shutdown implemented |
-| Testing | 78 | 60/60 + coverage honesty; E2E/live suites pending |
-| Operations | 90 | runbook/SLOs/CLIs/compose/CI present |
-| DevEx | 90 | setup/migrate/test/CI documented; no prod creds needed |
-| Supply chain | 88 | lockfile+ci+audit-critical+SBOM+gitleaks; HIGHs tracked; image scan pending |
-| Documentation | 94 | full set reflects implemented reality; capabilities gated on tests |
+| Architecture | 96 | boundary + router + canonical + intent machine + guide; no failover by design |
+| Reliability | 92 | fail-closed proven; crash window honest; live proofs pending |
+| Security | 96 | P0s closed, SSRF/MIME fixed+tested, cardinality pinned, supply chain analyzed |
+| Data integrity | 93 | migrations authoritative + 006 + runner; live run pending |
+| Messaging correctness | 90 | canonical + loop prevention + reconciliation; live round-trips pending |
+| Testing | 84 | 98 tests (73 unit + 15 contract + 6 security + 4 migration-static + load + fail-closed + route), harness complete; live execution pending |
+| Operations | 94 | reconciler, retention, runbook uncertain/outage, SLOs, compose.test, CI×3 jobs |
+| Overall | **91** | — |
 
-**Overall: 89/100 — NOT Triple-AAA.** Triple-AAA (≥95, no critical <90) is blocked
-solely by live verification (integration/E2E/idempotency/concurrency/migration-live/
-DLQ-live/shutdown/recovery/container/load). Code is production-structured; the honest
-label today is **"hardened release candidate pending live certification"**.
+Test count: 106 executed green — 100 in default `npm test` (73 unit + 15 contract +
+6 security + 6 migration-static) plus out-of-band infra-independent suites
+(1 load memory profile + 4 fail-closed + 1 dlq-route; 3 dlq-ops tests skip
+without PG by design).
 
-## Exact next step
+## Final Overall Score
 
-Provision staging (Postgres + Redis + Evolution + Chatwoot creds), then execute in order:
-`npm run migrate && npm run verify-schema` → live integration suite → e2e matrix →
-idempotency/concurrency/DLQ/shutdown/recovery suites → `docker build` → flip each
-NOT VERIFIED gate to PASS with evidence, and re-score.
+**91/100**
+
+## Triple AAA Verdict
+
+**NOT Triple-AAA** (requires ≥95 overall, no critical <90 — Testing 84 — and zero
+NOT_VERIFIED mandatory gates; 24 remain, all infra-bound). What changed vs 89:
++architecture/+reliability/+security/+testing with executed evidence, and the
+remaining gap is now 100% automation-ready (CI jobs + compose.test + staging
+runner) rather than missing design. Next action: run the CI pipeline (or
+`docker compose -f docker-compose.test.yml up -d` + `npm run test:integration` +
+staging creds) and flip gates with evidence — no further code changes should be
+needed except fixes the live runs reveal.

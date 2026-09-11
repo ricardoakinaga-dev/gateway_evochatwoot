@@ -1,0 +1,14 @@
+
+> cvg-gateway@2.0.0 test:load
+> DATABASE_URL=postgresql://test:***@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' MEDIA_MAX_BYTES=30000000 NODE_ENV=test node -r ts-node/register --test --test-reporter=spec "tests/load/*.test.ts"
+
+load profile: 10x25MB in 220ms, rssΔ=203MB heap=131MB
+✔ load: 10 concurrent 25MB media validations stay bounded (222.05142ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1351.415048

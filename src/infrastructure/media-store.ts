@@ -53,8 +53,18 @@ export function validateMediaMeta(opts: {
   if (size > config.mediaMaxBytes) {
     return { ok: false, mimeType: '', filename: '', reason: `oversize:${size}` };
   }
-  const sniffed = opts.head && opts.head.length >= 4 ? sniffMime(opts.head) : null;
+  const head = opts.head && opts.head.length >= 4 ? opts.head : null;
+  // §60: executable/container spoofs are rejected regardless of declaration —
+  // a .jpg whose body is MZ/ELF must never reach Chatwoot attachments.
+  if (head && isDangerousSignature(head)) {
+    return { ok: false, mimeType: '', filename: '', reason: 'dangerous_signature' };
+  }
+  const sniffed = head ? sniffMime(head) : null;
   const declared = (opts.declaredMime ?? '').toLowerCase().split(';')[0]?.trim() ?? '';
+  // PDFs always start with %PDF — a declared PDF without the signature is a spoof.
+  if (declared === 'application/pdf' && head && head.subarray(0, 4).toString('utf8') !== '%PDF') {
+    return { ok: false, mimeType: 'application/pdf', filename: '', reason: 'pdf_signature' };
+  }
   const mime = sniffed ?? declared;
   if (!mime) return { ok: false, mimeType: '', filename: '', reason: 'unknown_mime' };
   if (!allowed.includes(mime)) return { ok: false, mimeType: mime, filename: '', reason: 'mime_not_allowed' };
@@ -67,16 +77,55 @@ export function validateMediaMeta(opts: {
   return { ok: true, mimeType: mime, filename };
 }
 
-function isPrivateIp(ip: string): boolean {
-  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
-  if (/^10\./.test(ip)) return true;
-  if (/^192\.168\./.test(ip)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
-  if (/^169\.254\./.test(ip)) return true;
-  if (/^(fc|fd)[0-9a-f:]*/i.test(ip)) return true;
-  if (/^fe80:/i.test(ip)) return true;
-  if (/^0\.0\.0\.0/.test(ip)) return true;
+/** Known executable signatures that must never pass as media, whatever is declared. */
+function isDangerousSignature(buf: Buffer): boolean {
+  if (buf.length < 4) return false;
+  // MZ (Windows executable/DLL)
+  if (buf[0] === 0x4d && buf[1] === 0x5a) return true;
+  // ELF (Linux executable/shared object)
+  if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+  // Mach-O (macOS): FE ED FA CE/CF, CE FA ED FE, CA FE BA BE
+  if (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa) return true;
+  if (buf[0] === 0xce && buf[1] === 0xfa && buf[2] === 0xed && buf[3] === 0xfe) return true;
+  if (buf[0] === 0xca && buf[1] === 0xfe && buf[2] === 0xba && buf[3] === 0xbe) return true;
   return false;
+}
+function isPrivateIp(ip: string): boolean {
+  const addr = unmapIpv4(ip);
+  if (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1') return true;
+  if (/^10\./.test(addr)) return true;
+  if (/^192\.168\./.test(addr)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr)) return true;
+  if (/^169\.254\./.test(addr)) return true;
+  if (/^(fc|fd)[0-9a-f:]*/i.test(addr)) return true;
+  if (/^fe80:/i.test(addr)) return true;
+  if (/^0\.0\.0\.0/.test(addr)) return true;
+  // Residual IPv4-mapped forms that did not expand (e.g. ::ffff:0:7f00:1):
+  // any ::ffff: literal is treated as private-mapping space conservatively.
+  if (/^::ffff:/i.test(addr)) return true;
+  return false;
+}
+
+/**
+ * Expand IPv4-mapped IPv6 (::ffff:a.b.c.d or ::ffff:hex) to the embedded
+ * dotted quad so range checks apply. WHATWG URL serializes the mapped form
+ * as hex groups (::ffff:7f00:1), which exact-match checks would miss.
+ */
+function unmapIpv4(ip: string): string {
+  const m = /^::ffff:(.+)$/i.exec(ip.trim());
+  if (!m) return ip;
+  const tail = (m[1] ?? '').toLowerCase();
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(tail)) return tail;
+  const groups = tail.split(':').filter((g) => g.length > 0);
+  if (groups.length >= 2) {
+    const last = groups.slice(-2);
+    const nums = last.map((g) => parseInt(g.padStart(4, '0').slice(-4), 16));
+    if (nums.every((n) => Number.isFinite(n))) {
+      const [a, b] = nums as [number, number];
+      return `${(a >> 8) & 0xff}.${a & 0xff}.${(b >> 8) & 0xff}.${b & 0xff}`;
+    }
+  }
+  return ip;
 }
 
 /** SSRF guard for untrusted media URLs: https/http only, limited redirects handled by caller, no private destinations. */
@@ -89,15 +138,21 @@ export async function assertSafeMediaUrl(rawUrl: string): Promise<URL> {
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('ERR_MEDIA_URL_SCHEME');
   if (!url.hostname) throw new Error('ERR_INVALID_MEDIA_URL');
-  if (isPrivateIp(url.hostname)) throw new Error('ERR_MEDIA_URL_PRIVATE');
+  // WHATWG URL keeps IPv6 brackets in .hostname ("[::1]") — strip for checks.
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
+  if (isPrivateIp(host)) throw new Error('ERR_MEDIA_URL_PRIVATE');
+  // NOTE (TOCTOU): resolution is validated at check time; a hostile DNS that
+  // flips between check and fetch (rebinding) is mitigated by the redirect
+  // bound + response size/time caps, not by pinning. See runbook §media.
+  let addrs: Array<{ address: string }>;
   try {
-    const addrs = await dnsLookup(url.hostname, { all: true });
-    for (const a of addrs) {
-      if (isPrivateIp(a.address)) throw new Error('ERR_MEDIA_URL_PRIVATE');
-    }
-  } catch (e) {
-    if (e instanceof Error && e.message === 'ERR_MEDIA_URL_PRIVATE') throw e;
+    addrs = await dnsLookup(host, { all: true });
+  } catch {
     throw new Error('ERR_MEDIA_URL_DNS');
+  }
+  for (const a of addrs) {
+    const ip = a.address.replace(/^\[(.*)\]$/, '$1');
+    if (isPrivateIp(ip)) throw new Error('ERR_MEDIA_URL_PRIVATE');
   }
   return url;
 }

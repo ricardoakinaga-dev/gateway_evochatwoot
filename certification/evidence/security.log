@@ -1,0 +1,18 @@
+
+> cvg-gateway@2.0.0 test:security
+> DATABASE_URL=postgresql://test:***@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON='{"cvgbot":1}' NODE_ENV=test node -r ts-node/register --test --test-reporter=spec "tests/security/*.test.ts"
+
+✔ security: missing webhook auth is rejected (no fail-open) (0.908757ms)
+✔ security: wrong secret rejected without leaking expected value (0.273638ms)
+✔ security: query-string secret rejected by default (header-only policy) (0.125903ms)
+✔ security: auth failure audit shape contains no secret material (0.251737ms)
+✔ security: path traversal filenames are neutralized (0.272035ms)
+✔ security: empty Bearer never authenticates (0.192727ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 910.727031

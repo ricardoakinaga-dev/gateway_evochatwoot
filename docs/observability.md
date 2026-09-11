@@ -18,20 +18,33 @@ never `error`. Stack traces stay in protected logs; persisted summaries are sani
 `gateway_processing_latency_seconds`, `gateway_evolution_request_duration_seconds` (wired via
 hardened client hook points), `gateway_chatwoot_request_duration_seconds`,
 `gateway_media_bytes_processed_total`, `gateway_media_processing_duration_seconds`,
-`gateway_unknown_events_total`. Labels are allowlisted (`provider/instance/direction/
-type/queue/status/outcome/event_type/code/method/route`) — phone/message IDs forbidden.
+`gateway_unknown_events_total`, `gateway_outbound_uncertain_total` (ambiguous
+post-send outcomes needing an operator), `gateway_reconciled_total` (reconciler
+actions). Labels are allowlisted (`provider/instance/direction/
+type/queue/status/outcome/event_type/code/method/route`) — phone/JID/message/
+conversation/correlation/filename values are dropped by construction (pinned by
+`tests/unit/metrics-cardinality.test.ts`).
 
 ## Traces
 
-OTel-compatible spans (`src/infrastructure/tracing.ts`; delegates to
-`@opentelemetry/api` when installed, else structured span logs):
+Internal spans with OTel-compatible names (`src/infrastructure/tracing.ts`):
 `webhook.receive/validate`, `event.persist`, `dedupe.check`, `queue.enqueue/wait`,
 `processor.execute`, `provider.send/download_media`, `chatwoot.request`, `media.store`,
 `dlq.write`, `replay.execute`. Correlation flows through BullMQ job data.
 
+> Truth (§48): spans are an **internal abstraction only** — `@opentelemetry/api`
+> is an optional peer and NO exporter is configured, so nothing leaves the
+> process to a collector. The code delegates to the OTel API if present, but
+> without exporter configuration there is no distributed tracing backend.
+> Do not claim OTel exporting until an exporter + collector are added.
+
 ## Health vs readiness
 
 - `/health`: process alive (no downstream calls) — orchestrator liveness.
-- `/ready`: Postgres reachable + schema version + instance map + storage writable —
-  orchestrator readiness. Downstream (Evolution/Chatwoot) outages do NOT fail
+- `/ready`: Postgres reachable + **Redis PING (direct, bounded — never the
+  fail-open dedupe helper)** + schema version + instance map + storage writable
+  (storage gates only when `FEATURE_MEDIA=true`) — orchestrator readiness.
+  Downstream (Evolution/Chatwoot) outages do NOT fail
   readiness (no restart storms); they surface via metrics/DLQ.
+  `/health` and `/ready` carry no secrets and minimal detail; restrict both to
+  internal/orchestrator networks at the reverse proxy (§46).

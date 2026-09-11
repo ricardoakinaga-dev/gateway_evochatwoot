@@ -42,23 +42,51 @@ Roles rank `health-reader < ops-reader < operator < admin` (see `src/security/au
 
 ## Media security
 
-MIME allowlist + magic-byte sniffing (mismatch rejected), size caps, download/upload
-timeouts, redirect bounds, SSRF guard (private-network destinations blocked incl. DNS
-rebinding check), SHA-256, sanitized internal storage keys (no path traversal),
-orphan-temp cleanup. See `src/infrastructure/media-store.ts`.
+MIME allowlist + magic-byte sniffing (mismatch rejected) + executable-signature
+rejection (MZ/ELF/Mach-O, any declaration) + strict `%PDF` requirement for declared
+PDFs, size caps (HTTP body + pre-decode base64 guard + post-decode cap),
+download/upload timeouts, redirect bounds, SSRF guard (private-network destinations
+blocked for literal AND resolved IPs, incl. bracketed IPv6 + `::ffff:`-mapped forms;
+DNS-rebinding bounded by redirect/size/time caps, not pinning — see runbook),
+SHA-256, sanitized internal storage keys (no path traversal), orphan-temp cleanup.
+See `src/infrastructure/media-store.ts`.
 
 ## Supply chain
 
 - Committed `package-lock.json`, deterministic `npm ci` in CI and images.
 - CI: `npm audit --audit-level=critical`, gitleaks secret scan, CycloneDX SBOM artifact.
-- Known residual: 2 HIGH transitive findings via bullmq 4.x → uuid 9.x; fixing needs
-  the breaking bullmq 5.x major (tracked, see certification report). No criticals.
+- Known residuals (pinned intentionally, no criticals):
+  - HIGH fastify ≤5.12.0 (installed 4.29.1): GHSA-mrq3-vjjr-p77c (sendWebStream
+    memory DoS — we never use sendWebStream; JSON webhooks only),
+    GHSA-jx2c-rxcm-jvmq (Content-Type tab bypass — mitigated: all webhook bodies
+    go through Zod `safeParse`, never Fastify schema validation),
+    GHSA-444r-cwp2-x5xf (X-Forwarded-Proto/Host spoofing — mitigated unless
+    `TRUST_PROXY=true` behind an untrusted proxy; deploy behind a trusted proxy),
+    GHSA-w2qp-rph6-63g4 (schema coercion bypass — not applicable: no Fastify
+    schema validation in use). Fix = fastify v5 major (breaking: v5 server +
+    plugin majors); upgrade plan: compat branch + full integration suite + live
+    verification before any production cutover.
+  - HIGH find-my-way ≤9.6.0 (installed 8.2.2 via fastify): GHSA-c96f-x56v-gq3h
+    (HTTP/2 DDoS — not exploitable: we serve HTTP/1.1 only, no HTTP/2 listener).
+  - MODERATE uuid <11.1.1 (installed 9.0.1 via bullmq 4.18.3): GHSA-w5hq-g745-h8pq
+    (buffer bounds in v3/v5/v6 with caller buf — not exploitable: bullmq uses
+    random v4 only). Fix = bullmq 5.x major (breaking Worker/Queue APIs).
+
+## Ops auth storage (§45)
+
+`OPS_TOKENS_JSON` (`{"<token>":"role"}`): constant-time comparison, roles validated
+against the fixed set (unknown roles dropped), tokens never logged (redaction +
+no-token-in-error-paths), minimum 8-char webhook secrets enforced by config schema.
+Fail-closed: empty map → every privileged endpoint 403s; production boot REFUSES to
+start without tokens. Rotate on personnel changes; prefer distinct tokens per
+operator (actor attribution in `replay_audit`).
 
 ## Residual risks (accepted, documented)
 
 1. Evolution API has no signed-webhook (HMAC) mechanism: authentication is a shared
    secret over TLS. Rotate secrets regularly; terminate TLS at a trusted proxy.
 2. Legacy `?apikey=` senders during migration (only when explicitly enabled).
-3. Outbound sends are at-least-once at the provider edge: intents + reconciliation
-   minimize duplicates, but a crash between provider-accept and intent-complete can
-   still duplicate — monitor `outbound_intents` stuck in `claimed`.
+3. Outbound sends are at-least-once at the provider edge: the crash window is now
+   represented honestly (`sending`/`provider_accepted` → `uncertain`, never blind
+   resend) — monitor `gateway_outbound_uncertain_total` + `outbound_intents`
+   in `uncertain` and follow the runbook procedure.

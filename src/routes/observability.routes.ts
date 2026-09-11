@@ -9,16 +9,16 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { query, getAppliedSchemaVersion } from '../services/pg';
-import { DedupeService } from '../services/dedupe.service';
 import { StatsService } from '../services/stats.service';
 import { DITService } from '../services/dlq.service';
 import { getValidatedMapping } from '../services/instance-map.service';
+import { pingRedis, redisConnectionState } from '../services/queue.service';
 import { config, getOpsTokenRoles } from '../config';
 import { authenticateOpsToken, roleSatisfies, type Role } from '../security/auth';
 import { RateLimiter, clientIp } from '../security/rate-limit';
 import { dlqReplaySchema, paginationSchema } from '../validation/schemas';
 import { renderMetrics } from '../infrastructure/metrics';
-import { existsSync, accessSync, constants } from 'fs';
+import { accessSync, constants } from 'fs';
 
 const BOOT_TIME = Date.now();
 export const GATEWAY_VERSION = '2.0.0';
@@ -72,6 +72,11 @@ export async function observabilityRoutes(fastify: FastifyInstance): Promise<voi
   });
 
   fastify.get('/ready', async (req, reply) => {
+    // §12/§13: readiness = able to durably accept work. Postgres (durable
+    // truth) + Redis (BullMQ transport) are BOTH mandatory; a fail-open Redis
+    // helper must never back this check — direct PING with bounded timeout.
+    // External providers (Evolution/Chatwoot) are intentionally NOT checked:
+    // their outages are retried, never readiness failures (no restart storms).
     const checks: Record<string, boolean> = {};
     const reasons: string[] = [];
     try {
@@ -81,14 +86,9 @@ export async function observabilityRoutes(fastify: FastifyInstance): Promise<voi
       checks.postgres = false;
       reasons.push('postgres_unreachable');
     }
-    try {
-      await DedupeService.isDuplicate('healthcheck');
-      // isDuplicate fail-open returns false on outage — probe Redis directly instead:
-      checks.redis = true;
-    } catch {
-      checks.redis = false;
-      reasons.push('redis_unreachable');
-    }
+    const ping = await pingRedis(3000);
+    checks.redis = ping.ok;
+    if (!ping.ok) reasons.push(`redis_unreachable:${ping.error ?? 'unknown'}`);
     try {
       const applied = await getAppliedSchemaVersion();
       checks.schema = applied >= config.expectedSchemaVersion;
@@ -100,15 +100,22 @@ export async function observabilityRoutes(fastify: FastifyInstance): Promise<voi
     const { map, warnings } = getValidatedMapping();
     checks.instance_map = Object.keys(map).length > 0;
     if (!checks.instance_map) reasons.push('instance_map_empty');
+    // §14: media storage gates readiness when media is a declared capability.
     try {
-      accessSync(config.mediaStoragePath || '/tmp', constants.W_OK);
+      accessSync(config.mediaStoragePath || '/tmp', constants.R_OK | constants.W_OK);
       checks.storage = true;
     } catch {
-      checks.storage = existsSync('/tmp');
+      checks.storage = false;
+      if (config.featureMedia) reasons.push('media_storage_not_writable');
     }
     void warnings;
-    req.log.info({ checks }, 'readiness probe');
-    const ready = checks.postgres === true && checks.schema === true;
+    req.log.info({ checks, redisConnection: redisConnectionState(), reasons }, 'readiness probe');
+    const ready =
+      checks.postgres === true &&
+      checks.redis === true &&
+      checks.schema === true &&
+      checks.instance_map === true &&
+      (config.featureMedia ? checks.storage === true : true);
     return reply.status(ready ? 200 : 503).send({ ready, checks, reasons, time_utc: new Date().toISOString() });
   });
 

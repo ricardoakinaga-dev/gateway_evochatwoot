@@ -35,8 +35,25 @@ Image: deterministic `npm ci`, production deps only, non-root `gateway` (uid 100
 
 ## Scaling & limits
 
-- Queue depth/latency metrics drive worker count; `WORKER_CONCURRENCY` per replica.
+- Queue depth/latency metrics drive worker count; `WORKER_CONCURRENCY` per replica
+  (default 5) plus separate `MEDIA_WORKER_CONCURRENCY` (default 2): media jobs hold
+  a full bounded buffer each (~25–30 MB transient at 25 MB cap — see load evidence
+  in `docs/certification-report.md`; size containers accordingly).
 - Webhook acceptance P95 target <150 ms; non-media processing P95 <2 s (see SLOs).
 - Media capped by `MEDIA_MAX_BYTES` (default 25 MB); larger flows need streaming
   provider endpoints, not bigger JSON bodies.
 - Redis is ephemeral infra (queues/fast dedupe); durable truth is PostgreSQL only.
+
+## Rate limiting scope (§44)
+
+The in-memory limiter is per-API-replica. With the default single API replica it
+is exact; with >1 replica it degrades to independent per-replica defense-in-depth
+(expect up to N× the configured burst cluster-wide). If production scales past one
+API replica AND exact global limits become required, introduce distributed limiting
+(Redis token bucket) — deliberately not built now to avoid over-engineering.
+
+## Network exposure (§46)
+
+`/health` and `/ready` are unauthenticated by design (orchestrators) but MUST be
+restricted to internal/orchestrator networks at the reverse proxy — never public
+internet. They return booleans + reason codes only (no secrets, no PII).

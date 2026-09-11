@@ -122,6 +122,11 @@ export const metrics = {
   chatwootDuration: new Histogram('gateway_chatwoot_request_duration_seconds', 'Chatwoot request duration'),
   mediaDuration: new Histogram('gateway_media_processing_duration_seconds', 'Media processing duration'),
   unknownEvents: new Counter('gateway_unknown_events_total', 'Unknown/unsupported provider events'),
+  outboundUncertain: new Counter(
+    'gateway_outbound_uncertain_total',
+    'Outbound intents classified uncertain (ambiguous post-send outcome, needs operator)',
+  ),
+  reconciled: new Counter('gateway_reconciled_total', 'Reconciler actions by action label'),
 };
 
 export function renderMetrics(): string {

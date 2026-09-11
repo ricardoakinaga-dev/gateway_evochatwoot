@@ -1,6 +1,12 @@
 /**
  * Fast Redis dedupe layer. Lazy connection (import-safe), atomic SET NX.
- * Durable guarantees live in PostgreSQL (idempotency.service) — Redis is fast-path only.
+ *
+ * FAIL-OPEN BY DESIGN — safe ONLY because every external side-effect path
+ * re-verifies ownership against the PostgreSQL durable layer
+ * (idempotency.service, which throws on DB failure) before acting:
+ * inbound claimInbound, outbound intents, Chatwoot-ingress webhook claims,
+ * media stage claims. Redis here is a cheap pre-filter, never the authority.
+ * Readiness MUST NOT use this helper (see queue.service pingRedis).
  */
 import Redis from 'ioredis';
 import { config } from '../config';
