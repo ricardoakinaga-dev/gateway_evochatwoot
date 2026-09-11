@@ -1,0 +1,108 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: gateway
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gateway"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://gateway:password@localhost:5432/gateway
+      REDIS_URL: redis://localhost:6379
+      EVOLUTION_BASE_URL: https://evolution.example.com
+      EVOLUTION_API_KEY: ci-test-key-12345678
+      WEBHOOK_SECRET_EVOLUTION: ci-secret-evolution
+      CHATWOOT_BASE_URL: https://chatwoot.example.com
+      CHATWOOT_ACCOUNT_ID: '1'
+      CHATWOOT_API_TOKEN: ci-test-token-12345678
+      WEBHOOK_SECRET_CHATWOOT: ci-secret-chatwoot
+      INSTANCE_INBOX_MAP_JSON: '{"cvgbot":1}'
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.17.0'
+          cache: npm
+
+      - name: Install (deterministic)
+        run: npm ci --no-audit --no-fund
+
+      - name: Format check
+        run: npm run format
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit + contract + security + migration tests
+        run: npm test
+
+      - name: Migrate (fresh DB)
+        run: npm run migrate
+
+      - name: Verify schema
+        run: npm run verify-schema
+
+      - name: Build
+        run: npm run build
+
+      - name: Container build
+        run: docker build -t cvg-gateway:ci .
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.17.0'
+          cache: npm
+
+      - name: Install (deterministic)
+        run: npm ci --no-audit --no-fund
+
+      - name: Dependency audit (critical)
+        # critical-only: 2 HIGH transitive findings (bullmq 4.x -> uuid 9.x) are
+        # pinned intentionally — bullmq 5.x is a breaking major needing compat
+        # testing (see docs/certification-report.md residual risks).
+        run: npm audit --audit-level=critical
+
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: SBOM (npm)
+        run: npm sbom --sbom-format=cyclonedx --omit=dev > sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json

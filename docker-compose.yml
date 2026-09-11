@@ -1,0 +1,92 @@
+# Local development / test stack: gateway API + worker + Postgres + Redis.
+# Evolution API and Chatwoot are NOT bundled (optional integration profile).
+# Copy .env.example to .env and fill placeholders — never commit .env.
+name: cvg-gateway
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: gateway
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U gateway']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '6379:6379'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://gateway:password@postgres:5432/gateway
+    command: ['node', 'dist/scripts/migrate.js', 'migrate']
+    profiles: ['tools']
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://gateway:password@postgres:5432/gateway
+      REDIS_URL: redis://redis:6379
+    ports:
+      - '${PORT:-8080}:8080'
+    volumes:
+      - mediadata:/data/media
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  worker:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://gateway:password@postgres:5432/gateway
+      REDIS_URL: redis://redis:6379
+    command: ['node', 'dist/worker.js']
+    volumes:
+      - mediadata:/data/media
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  pgdata:
+  redisdata:
+  mediadata:

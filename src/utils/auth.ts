@@ -1,33 +1,22 @@
-export function getWebhookSecret(headers: Record<string, any>): { secret?: string, source?: string } {
-    // 1. x-cvg-webhook-secret
-    if (headers['x-cvg-webhook-secret']) {
-        return { secret: headers['x-cvg-webhook-secret'], source: 'x-cvg-webhook-secret' };
-    }
-
-    // 2. apikey
-    if (headers['apikey']) {
-        return { secret: headers['apikey'], source: 'apikey' };
-    }
-
-    // 3. x-api-key
-    if (headers['x-api-key']) {
-        return { secret: headers['x-api-key'], source: 'x-api-key' };
-    }
-
-    // 4. Authorization
-    if (headers['authorization']) {
-        const auth = headers['authorization'];
-        if (auth.startsWith('Bearer ')) {
-            return { secret: auth.substring(7), source: 'authorization' };
-        }
-        return { secret: auth, source: 'authorization' }; // Support raw token in Auth header too if needed
-    }
-
-    return {};
+/**
+ * @deprecated Legacy header helper. New code uses src/security/auth.ts
+ * (extractHeaderSecret + verifySharedSecret, constant-time).
+ */
+export function getWebhookSecret(headers: Record<string, unknown>): { secret?: string; source?: string } {
+  const pick = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined);
+  const direct = pick(headers['x-cvg-webhook-secret']) ?? pick(headers['apikey']) ?? pick(headers['x-api-key']);
+  if (direct) {
+    return { secret: direct, source: 'header' };
+  }
+  const auth = headers['authorization'];
+  if (typeof auth === 'string' && auth.length > 0) {
+    const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    return { secret: (m?.[1] ?? auth).trim(), source: 'authorization' };
+  }
+  return {};
 }
 
 export function maskSecret(secret?: string): string {
-    if (!secret) return 'undefined';
-    if (secret.length <= 8) return '****';
-    return secret.substring(0, 4) + '***' + secret.substring(secret.length - 4);
+  if (!secret) return 'undefined';
+  return '****';
 }

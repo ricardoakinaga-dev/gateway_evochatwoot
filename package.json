@@ -1,23 +1,38 @@
 {
     "name": "cvg-gateway",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "description": "CVG Gateway for EvolutionAPI <-> Chatwoot",
     "main": "dist/server.js",
+    "engines": {
+        "node": ">=20.17.0"
+    },
     "scripts": {
-        "build": "tsc",
+        "build": "tsc && cp -r src/db dist/db",
+        "typecheck": "tsc --noEmit",
         "start:api": "node dist/server.js",
         "start:worker": "node dist/worker.js",
         "dev:api": "ts-node src/server.ts",
-        "dev:worker": "ts-node src/worker.ts",
-        "migrate": "ts-node src/scripts/migrate.ts"
+        "dev:worker": "ts-node src/worker.js",
+        "migrate": "ts-node src/scripts/migrate.ts migrate",
+        "verify-schema": "ts-node src/scripts/migrate.ts verify-schema",
+        "maintenance": "ts-node src/scripts/maintenance.ts",
+        "test": "DATABASE_URL=postgresql://test:test@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON={\"cvgbot\":1} NODE_ENV=test node -r ts-node/register --test --test-reporter=spec \"tests/unit/*.test.ts\" \"tests/contract/*.test.ts\" \"tests/security/*.test.ts\" \"tests/migration/*.test.ts\"",
+        "test:unit": "DATABASE_URL=postgresql://test:test@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON={\"cvgbot\":1} NODE_ENV=test node -r ts-node/register --test --test-reporter=spec \"tests/unit/*.test.ts\"",
+        "test:contract": "DATABASE_URL=postgresql://test:test@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON={\"cvgbot\":1} NODE_ENV=test node -r ts-node/register --test --test-reporter=spec \"tests/contract/*.test.ts\"",
+        "test:security": "DATABASE_URL=postgresql://test:test@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON={\"cvgbot\":1} NODE_ENV=test node -r ts-node/register --test --test-reporter=spec \"tests/security/*.test.ts\"",
+        "test:migration": "DATABASE_URL=postgresql://test:test@localhost:5432/test REDIS_URL=redis://localhost:6379 EVOLUTION_BASE_URL=https://evolution.example.com EVOLUTION_API_KEY=testkey12345678 WEBHOOK_SECRET_EVOLUTION=testsecret1 CHATWOOT_BASE_URL=https://chatwoot.example.com CHATWOOT_ACCOUNT_ID=1 CHATWOOT_API_TOKEN=testtoken12345678 WEBHOOK_SECRET_CHATWOOT=testsecret2 INSTANCE_INBOX_MAP_JSON={\"cvgbot\":1} NODE_ENV=test node -r ts-node/register --test --test-reporter=spec \"tests/migration/*.test.ts\"",
+        "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --max-warnings=0",
+        "format": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
+        "format:write": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\""
     },
     "dependencies": {
+        "@fastify/cors": "^8.4.1",
+        "@fastify/formbody": "^7.4.0",
         "axios": "^1.6.0",
         "bullmq": "^4.12.0",
         "dotenv": "^16.3.1",
         "fastify": "^4.24.3",
-        "@fastify/cors": "^8.4.1",
-        "@fastify/formbody": "^7.4.0",
+        "form-data": "^4.0.0",
         "ioredis": "^5.3.2",
         "pg": "^8.11.3",
         "pino": "^8.16.1",
@@ -26,9 +41,14 @@
         "zod": "^3.22.4"
     },
     "devDependencies": {
+        "@types/form-data": "^2.5.0",
         "@types/node": "^20.8.10",
         "@types/pg": "^8.10.7",
         "@types/uuid": "^9.0.6",
+        "@typescript-eslint/eslint-plugin": "^8.0.0",
+        "@typescript-eslint/parser": "^8.0.0",
+        "eslint": "^8.57.0",
+        "prettier": "^3.3.0",
         "ts-node": "^10.9.1",
         "typescript": "^5.2.2"
     }

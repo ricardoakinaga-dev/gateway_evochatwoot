@@ -1,26 +1,18 @@
-import fs from 'fs';
-import path from 'path';
-import { config } from '../config';
+/**
+ * @deprecated Legacy storage shim (had path-traversal risk via caller filename).
+ * New code uses src/infrastructure/media-store.ts (safe internal keys).
+ */
+import { storeBuffer } from '../infrastructure/media-store';
+import { sanitizeFilename } from '../domain/identifiers';
 
 export class StorageService {
-    static async saveFile(buffer: Buffer, filename: string): Promise<string> {
-        const driver = config.mediaStorageDriver;
+  static async saveFile(buffer: Buffer, filename: string): Promise<string> {
+    void sanitizeFilename(filename);
+    const stored = await storeBuffer(buffer);
+    return stored.absolutePath;
+  }
 
-        if (driver === 'filesystem') {
-            const dir = config.mediaStoragePath;
-            if (!fs.existsSync(dir)) {
-                fs.mkdirSync(dir, { recursive: true });
-            }
-            const filePath = path.join(dir, filename);
-            await fs.promises.writeFile(filePath, buffer);
-            return filePath;
-        }
-
-        // Future: S3 implementation
-        throw new Error('Unsupported storage driver');
-    }
-
-    static getFilePath(storagePath: string): string {
-        return storagePath;
-    }
+  static getFilePath(storagePath: string): string {
+    return storagePath;
+  }
 }

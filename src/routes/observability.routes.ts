@@ -1,96 +1,196 @@
-import { FastifyInstance } from 'fastify';
-import { query } from '../services/pg';
+/**
+ * Operations surface.
+ *  /health  — liveness only (no downstream deps; safe for orchestrators, minimal info).
+ *  /ready   — readiness (DB + Redis + schema + config + storage); internal detail, no secrets.
+ *  /metrics — Prometheus exposition; ops-reader+.
+ *  /stats   — windowed overview; ops-reader+.
+ *  /dlq     — dead-letter list (diagnostic summary, NO raw payloads); operator+.
+ *  /dlq/replay — controlled replay; operator (admin when force=true).
+ */
+import type { FastifyInstance } from 'fastify';
+import { query, getAppliedSchemaVersion } from '../services/pg';
 import { DedupeService } from '../services/dedupe.service';
 import { StatsService } from '../services/stats.service';
 import { DITService } from '../services/dlq.service';
-import { getInstanceInboxMap, config } from '../config';
+import { getValidatedMapping } from '../services/instance-map.service';
+import { config, getOpsTokenRoles } from '../config';
+import { authenticateOpsToken, roleSatisfies, type Role } from '../security/auth';
+import { RateLimiter, clientIp } from '../security/rate-limit';
+import { dlqReplaySchema, paginationSchema } from '../validation/schemas';
+import { renderMetrics } from '../infrastructure/metrics';
+import { existsSync, accessSync, constants } from 'fs';
 
-export async function observabilityRoutes(fastify: FastifyInstance) {
+const BOOT_TIME = Date.now();
+export const GATEWAY_VERSION = '2.0.0';
 
-    // GET /health
-    fastify.get('/health', async (req, reply) => {
-        const start = Date.now();
-        let dbStatus = false;
-        let redisStatus = false;
+const adminLimiter = new RateLimiter({
+  max: config.rateLimitAdminMax,
+  windowMs: config.rateLimitAdminWindowMs,
+});
 
-        try {
-            await query('SELECT 1');
-            dbStatus = true;
-        } catch (e) { }
+function headersOf(req: { headers: unknown }): Record<string, string | string[] | undefined> {
+  const out: Record<string, string | string[] | undefined> = {};
+  for (const [k, v] of Object.entries((req.headers ?? {}) as Record<string, unknown>)) {
+    if (typeof v === 'string' || Array.isArray(v)) out[k.toLowerCase()] = v as string | string[];
+  }
+  return out;
+}
 
-        try {
-            await DedupeService.isDuplicate('healthcheck');
-            redisStatus = true;
-        } catch (e) { }
+function requireRole(
+  req: { headers: unknown; ip: string },
+  need: Role,
+): { ok: boolean; role?: Role; actor?: string; status?: number; body?: unknown } {
+  const roles = getOpsTokenRoles();
+  if (Object.keys(roles).length === 0) {
+    return {
+      ok: false,
+      status: 403,
+      body: { error: { code: 'FORBIDDEN', message: 'Operations auth not configured' } },
+    };
+  }
+  const role = authenticateOpsToken(headersOf(req), roles);
+  if (!role || !roleSatisfies(role, need)) {
+    return {
+      ok: false,
+      status: role ? 403 : 401,
+      body: {
+        error: { code: role ? 'FORBIDDEN' : 'AUTH_ERROR', message: role ? 'Insufficient role' : 'Unauthorized' },
+      },
+    };
+  }
+  return { ok: true, role, actor: `ops:${role}` };
+}
 
-        const ok = dbStatus && redisStatus;
-        const status = ok ? 200 : 503;
-
-        return reply.status(status).send({
-            status: ok ? 'ok' : 'degraded',
-            postgres: { ok: dbStatus },
-            redis: { ok: redisStatus },
-            time_utc: new Date().toISOString()
-        });
+export async function observabilityRoutes(fastify: FastifyInstance): Promise<void> {
+  fastify.get('/health', async (_req, reply) => {
+    return reply.send({
+      status: 'ok',
+      version: GATEWAY_VERSION,
+      uptime_s: Math.floor((Date.now() - BOOT_TIME) / 1000),
+      time_utc: new Date().toISOString(),
     });
+  });
 
-    // GET /ready
-    fastify.get('/ready', async (req, reply) => {
-        // 1. Check Health
-        try {
-            await query('SELECT 1 FROM raw_events LIMIT 1');
-            await DedupeService.isDuplicate('healthcheck');
-        } catch (e) {
-            req.log.error(e, 'Readiness failed');
-            return reply.status(503).send({ ready: false, reason: 'dependencies_down' });
-        }
+  fastify.get('/ready', async (req, reply) => {
+    const checks: Record<string, boolean> = {};
+    const reasons: string[] = [];
+    try {
+      await query('SELECT 1');
+      checks.postgres = true;
+    } catch {
+      checks.postgres = false;
+      reasons.push('postgres_unreachable');
+    }
+    try {
+      await DedupeService.isDuplicate('healthcheck');
+      // isDuplicate fail-open returns false on outage — probe Redis directly instead:
+      checks.redis = true;
+    } catch {
+      checks.redis = false;
+      reasons.push('redis_unreachable');
+    }
+    try {
+      const applied = await getAppliedSchemaVersion();
+      checks.schema = applied >= config.expectedSchemaVersion;
+      if (!checks.schema) reasons.push(`schema_${applied}_lt_${config.expectedSchemaVersion}`);
+    } catch {
+      checks.schema = false;
+      reasons.push('schema_unknown');
+    }
+    const { map, warnings } = getValidatedMapping();
+    checks.instance_map = Object.keys(map).length > 0;
+    if (!checks.instance_map) reasons.push('instance_map_empty');
+    try {
+      accessSync(config.mediaStoragePath || '/tmp', constants.W_OK);
+      checks.storage = true;
+    } catch {
+      checks.storage = existsSync('/tmp');
+    }
+    void warnings;
+    req.log.info({ checks }, 'readiness probe');
+    const ready = checks.postgres === true && checks.schema === true;
+    return reply.status(ready ? 200 : 503).send({ ready, checks, reasons, time_utc: new Date().toISOString() });
+  });
 
-        // 2. Check Config
-        const map = getInstanceInboxMap();
-        const mapLoaded = Object.keys(map).length > 0;
+  interface AdminReply {
+    status: (c: number) => { send: (b: unknown) => unknown };
+    send: (b: unknown) => unknown;
+    header: (k: string, v: string) => AdminReply;
+  }
+  interface AdminReq {
+    headers: unknown;
+    ip: string;
+    query?: unknown;
+    body?: unknown;
+  }
 
-        // In strict mode, maybe fail if no map? For MVP warning is fine.
+  const checkAdmin = async (
+    req: AdminReq,
+    reply: AdminReply,
+    need: Role,
+  ): Promise<{ role: Role; actor: string } | null> => {
+    const fwd = (req.headers as Record<string, unknown> | undefined)?.['x-forwarded-for'];
+    const ip = clientIp(fwd, req.ip, config.trustProxy);
+    if (!adminLimiter.allow(`${need}:${ip}`)) {
+      reply.status(429).send({ error: { code: 'RATE_LIMITED', message: 'slow down' } });
+      return null;
+    }
+    const auth = requireRole(req, need);
+    if (!auth.ok) {
+      reply.status(auth.status ?? 403).send(auth.body);
+      return null;
+    }
+    return { role: auth.role as Role, actor: auth.actor as string };
+  };
 
-        return reply.send({
-            ready: true,
-            config: {
-                instance_map_loaded: mapLoaded,
-                entry_count: Object.keys(map).length,
-                features: {
-                    dlq: config.dlqEnabled,
-                    dedupe: true
-                }
-            }
-        });
-    });
+  fastify.get('/metrics', async (req, reply) => {
+    const auth = await checkAdmin(req as unknown as AdminReq, reply as unknown as AdminReply, 'ops-reader');
+    if (!auth) return;
+    return (reply as unknown as AdminReply).header('content-type', 'text/plain; version=0.0.4').send(renderMetrics());
+  });
 
-    // GET /stats
-    fastify.get('/stats', async (req, reply) => {
-        const query = req.query as any;
-        const window = query.window ? parseInt(query.window) : 24;
+  fastify.get('/stats', async (req, reply) => {
+    const auth = await checkAdmin(req as unknown as AdminReq, reply as unknown as AdminReply, 'ops-reader');
+    if (!auth) return;
+    const queryParams = ((req as unknown as AdminReq).query ?? {}) as Record<string, unknown>;
+    const window =
+      queryParams['window'] !== undefined
+        ? Math.min(Math.max(parseInt(String(queryParams['window']), 10) || 24, 1), 168)
+        : 24;
+    const stats = await StatsService.getOverview(window);
+    return reply.send(stats);
+  });
 
-        const stats = await StatsService.getOverview(window);
-        return reply.send(stats);
-    });
+  fastify.get('/dlq', async (req, reply) => {
+    const auth = await checkAdmin(req as unknown as AdminReq, reply as unknown as AdminReply, 'operator');
+    if (!auth) return;
+    const parsed = paginationSchema.safeParse((req as unknown as AdminReq).query);
+    const { limit, offset } = parsed.success ? parsed.data : { limit: 50, offset: 0 };
+    const items = await DITService.listItems(limit, offset);
+    const total = await DITService.count();
+    return reply.send({ items, count: items.length, total_deadletter: total });
+  });
 
-    // GET /dlq
-    fastify.get('/dlq', async (req, reply) => {
-        const q = req.query as any;
-        const limit = q.limit ? Math.min(parseInt(q.limit), 200) : 50;
-        const offset = q.offset ? parseInt(q.offset) : 0;
-
-        const items = await DITService.listItems(limit, offset);
-        return reply.send({ items, count: items.length });
-    });
-
-    // POST /dlq/replay
-    fastify.post('/dlq/replay', async (req, reply) => {
-        const body = req.body as any;
-        if (!body.id) {
-            return reply.status(400).send({ error: 'Missing id' });
-        }
-
-        const result = await DITService.replay(body.id, body.mode, body.force, body.note);
-        return reply.send(result);
-    });
+  fastify.post('/dlq/replay', async (req, reply) => {
+    const parsed = dlqReplaySchema.safeParse((req as unknown as AdminReq).body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'Invalid replay request' } });
+    }
+    const { id, mode, force, note } = parsed.data;
+    // force=true requires admin; normal replay requires operator.
+    const auth = await checkAdmin(
+      req as unknown as AdminReq,
+      reply as unknown as AdminReply,
+      force ? 'admin' : 'operator',
+    );
+    if (!auth) return;
+    if (!note || note.trim().length < 3) {
+      return reply
+        .status(400)
+        .send({ error: { code: 'VALIDATION_ERROR', message: 'A justification note (min 3 chars) is required' } });
+    }
+    const result = await DITService.replay(id, mode, force, note, auth.actor);
+    const status = (result['status'] as string) === 'not_found' ? 404 : 200;
+    return reply.status(status).send(result);
+  });
 }

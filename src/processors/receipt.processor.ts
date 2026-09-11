@@ -1,41 +1,81 @@
-import { Job } from 'bullmq';
+/**
+ * Receipt processor: canonical statuses with monotonic guards.
+ * Out-of-order/duplicate receipts never regress newer state. Missing mapping
+ * → deferred retry (not silent discard) while the message may still arrive.
+ */
+import type { Job } from 'bullmq';
 import { query } from '../services/pg';
 import { logEvent } from '../services/logger.service';
+import { toCanonicalReceiptStatus, isReceiptProgress, type ReceiptStatus } from '../domain/errors';
+import type { CanonicalMessage } from '../domain/canonical';
+import { metrics } from '../infrastructure/metrics';
+import { logger } from '../services/logger.service';
+import { safeErrorSummary } from '../security/redaction';
 
-export const receiptProcessor = async (job: Job) => {
-    const { instance, messageId, status, timestamp, correlationId } = job.data;
-    const logCtx = { instance, messageId, correlationId, stage: 'worker_receipt_start' };
+interface ReceiptJobData {
+  instance?: string;
+  messageId?: string;
+  status?: string;
+  timestamp?: number;
+  correlationId: string;
+  canonical?: CanonicalMessage;
+}
 
-    try {
-        logEvent('worker_receipt_received', 'Processing receipt', logCtx);
+export const receiptProcessor = async (job: Job<ReceiptJobData>) => {
+  const canonical = job.data.canonical;
+  const instance = canonical?.providerInstanceId ?? job.data.instance ?? 'unknown';
+  const messageId = canonical?.providerMessageId ?? job.data.messageId ?? '';
+  const rawStatus = canonical?.type === 'receipt' ? (canonical.text ?? '') : (job.data.status ?? '');
+  const status: ReceiptStatus = toCanonicalReceiptStatus(rawStatus);
+  const correlationId = job.data.correlationId;
+  const ts = canonical ? Date.parse(canonical.timestamp) / 1000 : (job.data.timestamp ?? Date.now() / 1000);
 
-        // 1. Update Inbound Status
-        // Assuming message_id is PK or Unique
-        await query(`
-             INSERT INTO message_status_updates (instance, message_id, direction, status, status_at)
-             VALUES ($1, $2, 'inbound', $3, to_timestamp($4))
-        `, [instance, messageId, status, timestamp]);
+  if (!messageId) {
+    logEvent('worker_receipt_db_fail', 'receipt without message id ignored', {
+      correlation_id: correlationId,
+      instance,
+    });
+    return { status: 'ignored', reason: 'missing_message_id' };
+  }
 
-        // 2. Also update Outbound Mappings if it exists there (sent keys)
-        // Usually receipts are for messages we sent (outbound)
-        // But the mapping table 'message_out_mappings' has 'evolution_message_id'. 
-        // We match by that.
+  try {
+    logEvent('worker_receipt_received', 'Processing receipt', { correlation_id: correlationId, instance, messageId });
 
-        await query(`
-            UPDATE message_out_mappings
-            SET status = $1
-            WHERE evolution_message_id = $2
-        `, [status, messageId]);
-
-        // 3. Optional: Chatwoot Note (Best Effort)
-        // Need to find the conversation via mapping.
-        // Skipping complex logic for MVP to avoid "Chatwoot spam" unless explicitly requested by rigorous requirement.
-        // Current requirement says "optional: reflect in Chatwoot". We will log it only for now to keep it clean.
-
-        logEvent('worker_receipt_db_ok', 'Receipt stored', logCtx);
-
-    } catch (e: any) {
-        logEvent('worker_receipt_db_fail', 'Receipt processing failed', logCtx, e);
-        throw e;
+    // Monotonic guard: read current latest canonical status first.
+    const current = await query(
+      `SELECT canonical_status FROM message_status_updates WHERE instance=$1 AND message_id=$2 ORDER BY status_at DESC LIMIT 1`,
+      [instance, messageId],
+    ).catch(() => ({ rows: [] as Array<{ canonical_status: string }> }));
+    const cur = toCanonicalReceiptStatus(current.rows[0]?.canonical_status);
+    if (cur !== 'unknown' && !isReceiptProgress(cur, status)) {
+      metrics.jobsProcessed.inc({ queue: 'receipt', outcome: 'stale_ignored' });
+      return { status: 'ignored_stale', current: cur, incoming: status };
     }
+
+    await query(
+      `INSERT INTO message_status_updates (instance, message_id, direction, status, canonical_status, status_at, provider)
+       VALUES ($1,$2,'outbound',$3,$3,to_timestamp($4),'evolution-api')`,
+      [instance, messageId, status, ts],
+    );
+    await query(`UPDATE message_out_mappings SET status=$1 WHERE evolution_message_id=$2`, [status, messageId]).catch(
+      () => undefined,
+    );
+    // Also reflect on the unified outbound intent when present.
+    await query(`UPDATE outbound_intents SET updated_at=NOW() WHERE provider_message_id=$1 AND status='sent'`, [
+      messageId,
+    ]).catch(() => undefined);
+
+    logEvent('worker_receipt_db_ok', 'Receipt stored', { correlation_id: correlationId, instance, messageId });
+    metrics.jobsProcessed.inc({ queue: 'receipt', outcome: 'success' });
+  } catch (e: unknown) {
+    metrics.jobsFailed.inc({ queue: 'receipt' });
+    logger.error({ correlationId, err: safeErrorSummary(e) }, 'receipt processing failed');
+    logEvent(
+      'worker_receipt_db_fail',
+      'Receipt processing failed',
+      { correlation_id: correlationId, instance, messageId },
+      e,
+    );
+    throw e;
+  }
 };

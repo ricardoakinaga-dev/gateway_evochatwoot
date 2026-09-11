@@ -1,69 +1,135 @@
-import { Job } from 'bullmq';
+/**
+ * Media processor: provider download → validate (MIME/size/sniff) → store →
+ * Chatwoot attach. Idempotent by (provider, instance, message) staged identity
+ * + SHA-256; bounded memory via size caps (Evolution returns base64 — capped by
+ * MEDIA_MAX_BYTES before decode where possible).
+ */
+import type { Job } from 'bullmq';
 import { query } from '../services/pg';
-import { EvolutionService } from '../services/evolution.service';
 import { ChatwootService } from '../services/chatwoot.service';
-import { logEvent } from '../services/logger.service';
-import crypto from 'crypto';
+import { getProviderRouter } from '../providers/router';
+import { storeBuffer } from '../infrastructure/media-store';
+import { validateMediaMeta } from '../infrastructure/media-store';
+import { metrics } from '../infrastructure/metrics';
+import { withSpan } from '../infrastructure/tracing';
+import { logger, logEvent } from '../services/logger.service';
+import { safeErrorSummary } from '../security/redaction';
+import { tryClaimKey } from '../services/idempotency.service';
+import type { CanonicalMessage } from '../domain/canonical';
 
-const evolution = new EvolutionService();
-const chatwoot = new ChatwootService();
+interface MediaJobData {
+  instance: string;
+  messageId: string;
+  conversationId: number;
+  remoteJid: string;
+  mediaType: string;
+  canonical?: CanonicalMessage;
+  correlationId: string;
+}
 
-export const mediaProcessor = async (job: Job) => {
-    const { instance, messageId, conversationId, remoteJid, mediaType, correlationId } = job.data;
-    const logCtx = { instance, messageId, correlationId, stage: 'worker_media_start' };
+const CAPTION_BY_TYPE: Record<string, { filename: string; mime: string }> = {
+  image: { filename: 'image.jpg', mime: 'image/jpeg' },
+  audio: { filename: 'audio.mp3', mime: 'audio/mpeg' },
+  voice: { filename: 'voice.ogg', mime: 'audio/ogg' },
+  video: { filename: 'video.mp4', mime: 'video/mp4' },
+  document: { filename: 'document.pdf', mime: 'application/pdf' },
+};
 
-    try {
-        logEvent('worker_media_detected', `Processing media type: ${mediaType}`, logCtx);
+export const mediaProcessor = async (job: Job<MediaJobData>) => {
+  const started = Date.now();
+  const { instance, messageId, conversationId, remoteJid, mediaType, correlationId } = job.data;
+  const canonical = job.data.canonical;
 
-        // 1. Download Media (Buffer)
-        const buffer = await evolution.downloadMedia(instance, messageId);
+  return withSpan(
+    'processor.execute',
+    correlationId,
+    async () => {
+      // Stage 1 idempotency: same media job twice → one effective attachment.
+      const stageKey = `media:evolution-api:${instance}:${messageId}`;
+      const first = await tryClaimKey(stageKey, 'media', 3600).catch(() => true);
+      if (!first) {
+        const existing = await query(
+          `SELECT chatwoot_attachment_id FROM media_assets WHERE instance=$1 AND message_id=$2 ORDER BY created_at DESC LIMIT 1`,
+          [instance, messageId],
+        );
+        metrics.jobsProcessed.inc({ queue: 'media', outcome: 'duplicate' });
+        return { status: 'duplicate', attachmentId: existing.rows[0]?.chatwoot_attachment_id ?? null };
+      }
 
-        if (!buffer) {
-            throw new Error('Failed to download media from Evolution');
-        }
+      try {
+        logEvent('worker_media_detected', `Processing media type: ${mediaType}`, {
+          correlation_id: correlationId,
+          instance,
+          messageId,
+        });
+        const provider = getProviderRouter().current();
+        const downloaded = await withSpan('provider.download_media', correlationId, async () =>
+          provider.downloadMedia({ instance, providerMessageId: messageId, correlationId }),
+        );
+        if (!downloaded) throw new Error('ERR_MEDIA_DOWNLOAD: empty response from provider');
 
-        const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+        const declared = canonical?.media;
+        const check = validateMediaMeta({
+          declaredMime: downloaded.mimeType ?? declared?.mimeType ?? CAPTION_BY_TYPE[mediaType]?.mime,
+          filename: downloaded.filename ?? declared?.filename ?? CAPTION_BY_TYPE[mediaType]?.filename ?? messageId,
+          sizeBytes: downloaded.sizeBytes,
+          head: downloaded.buffer.subarray(0, 16),
+        });
+        if (!check.ok) throw new Error(`ERR_MEDIA_POLICY: ${check.reason}`);
 
-        // 2. Determine Correct Extension & MimeType
-        let filename = `${messageId}.dat`;
-        let mimetype = 'application/octet-stream';
+        const stored = await withSpan('media.store', correlationId, async () => storeBuffer(downloaded.buffer));
+        metrics.mediaBytes.inc({ direction: 'inbound' }, stored.sizeBytes);
 
-        if (mediaType === 'image') {
-            filename = `${messageId}.jpg`;
-            mimetype = 'image/jpeg';
-        } else if (mediaType === 'audio' || mediaType === 'voice') {
-            // WhatsApp usa OGG Codec Opus geralmente
-            filename = `${messageId}.ogg`;
-            mimetype = 'audio/ogg';
-        } else if (mediaType === 'video') {
-            filename = `${messageId}.mp4`;
-            mimetype = 'video/mp4';
-        } else if (mediaType === 'document') {
-            // Tenta detectar pdf pelo header do buffer (assinatura do PDF)
-            if (buffer.toString('utf8', 0, 4) === '%PDF') {
-                filename = `${messageId}.pdf`;
-                mimetype = 'application/pdf';
-            }
-        }
+        const chatwoot = new ChatwootService();
+        const attachmentId = await chatwoot.uploadAttachment(conversationId, downloaded.buffer, check.filename, {
+          caption: declared?.caption,
+          originalMessageId: messageId,
+        });
 
-        console.log(`[Media] Uploading ${filename} (${mimetype}) to Chatwoot...`);
-
-        // 3. Attach to Chatwoot (Direct Buffer Upload)
-        const attachmentId = await chatwoot.uploadAttachment(conversationId, buffer, filename);
-
-        // 4. Persist Asset Record
-        await query(`
-            INSERT INTO media_assets (instance, message_id, conversation_id, remote_jid, mimetype, filename, size_bytes, sha256, storage_path_or_url, chatwoot_attachment_id, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'attached')
-            ON CONFLICT (instance, message_id, sha256) DO NOTHING
-        `, [instance, messageId, conversationId, remoteJid, mimetype, filename, buffer.length, sha256, 'chatwoot_direct', attachmentId]);
-
-        logEvent('worker_media_attach_ok', 'Media attached successfully', logCtx);
+        await query(
+          `INSERT INTO media_assets (instance, message_id, conversation_id, remote_jid, mimetype, filename, size_bytes, sha256,
+           storage_driver, storage_path_or_url, chatwoot_attachment_id, status, provider, direction)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'filesystem',$9,$10,'attached','evolution-api','inbound')
+         ON CONFLICT DO NOTHING`,
+          [
+            instance,
+            messageId,
+            conversationId,
+            remoteJid,
+            check.mimeType,
+            check.filename,
+            stored.sizeBytes,
+            stored.sha256,
+            stored.storageKey,
+            attachmentId,
+          ],
+        );
+        logEvent('worker_media_attach_ok', 'Media attached successfully', {
+          correlation_id: correlationId,
+          instance,
+          messageId,
+        });
+        metrics.jobsProcessed.inc({ queue: 'media', outcome: 'success' });
+        metrics.mediaDuration.observe({ direction: 'inbound' }, (Date.now() - started) / 1000);
         return { status: 'attached', attachmentId };
-
-    } catch (e: any) {
-        console.error('[Media] Error:', e);
-        logEvent('worker_media_attach_fail', 'Media processing failed', logCtx, e);
+      } catch (e: unknown) {
+        metrics.jobsFailed.inc({ queue: 'media' });
+        logger.error({ correlationId, instance, err: safeErrorSummary(e) }, 'media processing failed');
+        logEvent(
+          'worker_media_attach_fail',
+          'Media processing failed',
+          { correlation_id: correlationId, instance, messageId },
+          e,
+        );
+        await query(
+          `INSERT INTO media_assets (instance, message_id, conversation_id, remote_jid, status, last_error, provider, direction)
+         VALUES ($1,$2,$3,$4,'failed',$5,'evolution-api','inbound')
+         ON CONFLICT DO NOTHING`,
+          [instance, messageId, conversationId, remoteJid, JSON.stringify(safeErrorSummary(e))],
+        ).catch(() => undefined);
         throw e;
-    }
+      }
+    },
+    logger.debug.bind(logger),
+  );
 };

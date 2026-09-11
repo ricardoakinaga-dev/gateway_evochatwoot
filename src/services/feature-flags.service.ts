@@ -1,22 +1,21 @@
 import { config } from '../config';
 
 export class FeatureFlagService {
+  static isMediaEnabled(_instance: string): boolean {
+    // Simple global flag for now. Can implement canary/instance-specific logic here later.
+    return config.featureMedia;
+  }
 
-    static isMediaEnabled(instance: string): boolean {
-        // Simple global flag for now. Can implement canary/instance-specific logic here later.
-        return config.featureMedia;
-    }
+  static isReceiptsEnabled(_instance: string): boolean {
+    return config.featureReceipts;
+  }
 
-    static isReceiptsEnabled(instance: string): boolean {
-        return config.featureReceipts;
-    }
+  static isMonitorEnabled(): boolean {
+    return config.instanceMonitor;
+  }
 
-    static isMonitorEnabled(): boolean {
-        return config.instanceMonitor;
-    }
-
-    // Example Canary Logic (Future)
-    /*
+  // Example Canary Logic (Future)
+  /*
     static isCanary(messageId: string, percent: number): boolean {
        const hash = crypto.createHash('sha256').update(messageId).digest('hex');
        const val = parseInt(hash.substring(0, 4), 16); // 0-65535

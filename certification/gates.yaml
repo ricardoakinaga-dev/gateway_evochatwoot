@@ -1,0 +1,134 @@
+# Production certification gates (machine-readable).
+# status: PASS (executed, green) | FAIL (executed, red) | NOT VERIFIED (not executed here)
+# Triple-AAA requires every `required: true` gate to be PASS with evidence.
+gates:
+  - id: BUILD
+    description: TypeScript compiles cleanly (strict)
+    command: npm run build
+    required: true
+    status: PASS
+  - id: FORMAT
+    description: Prettier check over src + tests
+    command: npm run format
+    required: true
+    status: PASS
+  - id: LINT
+    description: ESLint with zero warnings
+    command: npm run lint
+    required: true
+    status: PASS
+  - id: TYPECHECK
+    description: tsc --noEmit (strict + noUncheckedIndexedAccess)
+    command: npm run typecheck
+    required: true
+    status: PASS
+  - id: UNIT
+    description: 60 unit tests (identifiers, errors, state machines, auth, redaction, rate-limit, loop-prevention, media policy)
+    command: npm test
+    required: true
+    status: PASS
+  - id: CONTRACT
+    description: Evolution normalizer fixtures (text/image/audio/voice/video/document/reaction/location/contact/receipt/unknown/malformed) + schemas + router
+    command: npm run test:contract
+    required: true
+    status: PASS
+  - id: INTEGRATION
+    description: Live Postgres/Redis integration (migrations fresh+upgrade, persistence, queueing, idempotency, DLQ, replay, mapping races)
+    command: CI quality job (services postgres+redis) + npm run migrate && npm run verify-schema
+    required: true
+    status: NOT VERIFIED
+    pending: needs disposable Postgres+Redis execution (CI or staging); static migration-chain tests PASS locally
+  - id: E2E-TEXT
+    description: WhatsApp text <-> Chatwoot round-trip through full internal path
+    command: e2e suite with realistic provider mocks
+    required: true
+    status: NOT VERIFIED
+    pending: e2e harness with mock Evolution/Chatwoot servers not yet built
+  - id: E2E-IMAGE
+    description: Image both directions (attachment <-> sendMedia)
+    command: e2e suite with realistic provider mocks
+    required: true
+    status: NOT VERIFIED
+    pending: same as E2E-TEXT
+  - id: E2E-AUDIO
+    description: Audio + voice note both directions
+    command: e2e suite with realistic provider mocks
+    required: true
+    status: NOT VERIFIED
+    pending: same as E2E-TEXT
+  - id: E2E-VIDEO
+    description: Video both directions
+    command: e2e suite with realistic provider mocks
+    required: true
+    status: NOT VERIFIED
+    pending: same as E2E-TEXT
+  - id: E2E-DOCUMENT
+    description: Document both directions
+    command: e2e suite with realistic provider mocks
+    required: true
+    status: NOT VERIFIED
+    pending: same as E2E-TEXT
+  - id: IDEMPOTENCY
+    description: Duplicate webhooks/jobs/replays proven duplicate-safe against live components
+    command: live idempotency suite (same Evolution webhook x2, same Chatwoot webhook x2, same media job x2, same replay x2)
+    required: true
+    status: NOT VERIFIED
+    pending: logic implemented + unit-covered (dedupe keys, intent guards, monotonic receipts); live proof pending
+  - id: CONCURRENCY
+    description: Simultaneous inbound/outbound/receipt storms without duplicate mappings
+    command: live concurrency suite (10x same contact, 50x duplicates, parallel receipts, 2 workers)
+    required: true
+    status: NOT VERIFIED
+    pending: advisory-lock + UNIQUE design implemented; live proof pending
+  - id: MIGRATION
+    description: Fresh DB migrates to current schema; upgrade from 001-003 works; queries match schema
+    command: npm run migrate && npm run verify-schema (+ static chain tests)
+    required: true
+    status: NOT VERIFIED
+    pending: static chain/drift tests PASS; live fresh+upgrade run pending (CI quality job runs it)
+  - id: SECURITY
+    description: Auth/redaction/traversal/SSRF/MIME/body-limit/CORS/TLS static suite
+    command: npm run test:security
+    required: true
+    status: PASS
+  - id: DLQ-REPLAY
+    description: Exhausted-retry -> deadletter + authorized audited replay (live)
+    command: live DLQ/replay suite
+    required: true
+    status: NOT VERIFIED
+    pending: lifecycle implemented; live transition proof pending
+  - id: GRACEFUL-SHUTDOWN
+    description: SIGTERM drains API/workers within bounded timeout
+    command: black-box SIGTERM test against running processes
+    required: true
+    status: NOT VERIFIED
+    pending: handlers implemented (15s API / 25s worker); signal test pending
+  - id: RECOVERY
+    description: Restart/outage scenarios with no silent loss
+    command: chaos/recovery suite (API/worker/Redis/PG/Chatwoot/Evolution restarts)
+    required: true
+    status: NOT VERIFIED
+    pending: design supports it (durable persist-before-ack); suite pending
+  - id: CONTAINER
+    description: Production image builds and boots (non-root, healthcheck, SIGTERM)
+    command: docker build -t cvg-gateway:ci .
+    required: true
+    status: NOT VERIFIED
+    pending: no Docker daemon in this environment; runs in CI
+  - id: SUPPLY-CHAIN
+    description: Critical vuln audit + secret scan + SBOM
+    command: npm audit --audit-level=critical; gitleaks (CI); npm sbom (CI artifact)
+    required: true
+    status: PASS
+    note: 2 HIGH transitive findings (bullmq 4.x -> uuid 9.x) pinned intentionally; no criticals
+  - id: DOCUMENTATION
+    description: README/architecture/ADRs/runbook/capabilities/SLOs reflect implemented reality
+    command: manual review + gates.yaml consistency
+    required: true
+    status: PASS
+  - id: LOAD-BASELINE
+    description: normal/peak/stress profiles with measured throughput/latency
+    command: load harness (k6/artillery) against staging
+    required: false
+    status: NOT VERIFIED
+    pending: budgets defined in docs/slos.md; measurement pending staging

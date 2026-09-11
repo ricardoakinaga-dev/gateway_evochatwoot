@@ -1,84 +1,168 @@
-import { Worker, Job } from 'bullmq';
-import IORedis from 'ioredis';
+/**
+ * Worker entrypoint: verifies schema, owns BullMQ workers with centralized
+ * backoff, classifies failures into retryable/terminal (terminal → DLQ),
+ * and shuts down gracefully on SIGTERM/SIGINT with a bounded timeout.
+ */
+import { Worker, type Job } from 'bullmq';
 import { config } from './config';
-import { ensureSchema } from './services/pg';
+import { verifySchemaVersion, closePool } from './services/pg';
+import { getRedisConnection, QUEUE_NAMES, computeBackoffDelay, closeQueues } from './services/queue.service';
 import { inboundProcessor } from './processors/inbound.processor';
 import { outboundProcessor } from './processors/outbound.processor';
 import { mediaProcessor } from './processors/media.processor';
 import { receiptProcessor } from './processors/receipt.processor';
+import { monitorProcessor } from './processors/monitor.processor';
 import { AuditService } from './services/audit.service';
+import { DITService } from './services/dlq.service';
+import { classifyProviderError } from './domain/errors';
+import { logger } from './services/logger.service';
+import { safeErrorSummary } from './security/redaction';
+import { metrics } from './infrastructure/metrics';
 
-const startWorker = async () => {
+const workers: Worker[] = [];
+let shuttingDown = false;
+
+function wrapProcessor(
+  name: 'inbound' | 'outbound' | 'media' | 'receipt' | 'monitor',
+  processor: (job: Job) => Promise<unknown>,
+) {
+  return async (job: Job) => {
+    const start = Date.now();
+    const correlationId = (job.data as Record<string, unknown>)['correlationId'] ?? job.id ?? 'unknown';
+    const rawEventId = (job.data as Record<string, unknown>)['rawEventId'] as string | undefined;
+    const enqueuedAt = job.timestamp;
+    if (enqueuedAt) metrics.queueLatency.observe({ queue: name }, Math.max(0, (Date.now() - enqueuedAt) / 1000));
+    logger.info({ queue: name, jobId: job.id, correlationId }, 'job started');
+    try {
+      const result = await processor(job);
+      metrics.jobsProcessed.inc({ queue: name, outcome: 'success' });
+      logger.info({ queue: name, jobId: job.id, correlationId, latencyMs: Date.now() - start }, 'job success');
+      return result;
+    } catch (err: unknown) {
+      const { category, retryable } = classifyProviderError(err);
+      const attemptsMade = job.attemptsMade + 1;
+      metrics.jobsFailed.inc({ queue: name });
+      if (attemptsMade < (job.opts.attempts ?? config.retryMaxAttempts)) metrics.jobsRetried.inc({ queue: name });
+      logger.error(
+        { queue: name, jobId: job.id, correlationId, category, attemptsMade, err: safeErrorSummary(err) },
+        'job failed',
+      );
+      if (rawEventId) {
+        // Terminal (non-retryable or budget exhausted) → real DLQ transition.
+        const budgetExhausted = attemptsMade >= (job.opts.attempts ?? config.retryMaxAttempts);
+        if (!retryable || budgetExhausted) {
+          try {
+            await DITService.writeDeadLetter(rawEventId, safeErrorSummary(err));
+            await AuditService.updateStatus(rawEventId, 'failed', { ...safeErrorSummary(err), category });
+          } catch {
+            await AuditService.failEvent(rawEventId, safeErrorSummary(err)).catch(() => undefined);
+          }
+          if (!retryable) {
+            // Permanent failures must not be retried by BullMQ either.
+            (job as { discard?: () => void }).discard?.();
+          }
+        } else {
+          await AuditService.failEvent(rawEventId, { ...safeErrorSummary(err), category }).catch(() => undefined);
+        }
+      }
+      throw err;
+    }
+  };
+}
+
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'worker shutdown started');
+  const force = setTimeout(() => {
+    logger.error('worker shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 25_000);
+  force.unref();
   try {
-    console.log('[WORKER] Starting system...');
+    await Promise.all(workers.map((w) => w.close()));
+    await closeQueues();
+    await closePool();
+    logger.info('worker shutdown complete');
+    process.exit(0);
+  } catch (e) {
+    logger.error({ err: e }, 'worker shutdown error');
+    process.exit(1);
+  }
+}
 
-    // 1. Garante schema do banco (tabelas conversations, media_assets, etc)
-    await ensureSchema();
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
-    const connection = new IORedis(config.redisUrl, {
-      maxRetriesPerRequest: null,
-      retryStrategy: (times) => Math.min(times * 50, 2000)
-    });
-
+const startWorker = async (): Promise<void> => {
+  try {
+    logger.info('gateway worker starting');
+    await verifySchemaVersion();
+    const connection = getRedisConnection();
     const workerOptions = {
       connection,
-      concurrency: config.workerConcurrency
+      concurrency: config.workerConcurrency,
+      settings: { backoffStrategy: (attemptsMade: number) => computeBackoffDelay(attemptsMade) },
     };
 
-    // Wrapper para logs limpos e tratamento de erro
-    const wrapProcessor = (name: string, processor: (job: Job) => Promise<any>) => {
-      return async (job: Job) => {
-        const start = Date.now();
-        const { correlationId, rawEventId } = job.data;
-        // Log simples de início
-        console.log(`[WORKER][${name}] ▶️ Job ${job.id} started`);
-
-        try {
-          const result = await processor(job);
-          console.log(`[WORKER][${name}] ✅ Job ${job.id} success (${Date.now() - start}ms)`);
-          return result;
-
-        } catch (err: any) {
-          const apiError = err.response?.data ? JSON.stringify(err.response.data) : null;
-          const errorMessage = apiError || err.message;
-
-          console.error(`[WORKER][${name}] ❌ FAILED Job ${job.id}:`, errorMessage);
-
-          if (rawEventId) {
-            await AuditService.failEvent(rawEventId, {
-              message: errorMessage,
-              stack: err.stack,
-              step: name
-            });
-          }
-          throw err;
-        }
-      };
-    };
-
-    // Workers Principais
-    new Worker('wa_inbound_process', wrapProcessor('INBOUND', inboundProcessor), workerOptions);
-    new Worker('cw_outbound_send', wrapProcessor('OUTBOUND', outboundProcessor), workerOptions);
-
-    // Media Worker (Condicional pela ENV)
+    workers.push(
+      new Worker(
+        QUEUE_NAMES.inbound,
+        wrapProcessor('inbound', inboundProcessor as (job: Job) => Promise<unknown>),
+        workerOptions,
+      ),
+    );
+    workers.push(
+      new Worker(
+        QUEUE_NAMES.outbound,
+        wrapProcessor('outbound', outboundProcessor as (job: Job) => Promise<unknown>),
+        workerOptions,
+      ),
+    );
     if (config.featureMedia) {
-      console.log('[WORKER] Media Processor: ENABLED');
-      new Worker('media_process', wrapProcessor('MEDIA', mediaProcessor), workerOptions);
+      logger.info('media processor enabled');
+      workers.push(
+        new Worker(
+          QUEUE_NAMES.media,
+          wrapProcessor('media', mediaProcessor as (job: Job) => Promise<unknown>),
+          workerOptions,
+        ),
+      );
     } else {
-      console.log('[WORKER] Media Processor: DISABLED (Check FEATURE_MEDIA env)');
+      logger.info('media processor disabled');
     }
-
     if (config.featureReceipts) {
-      console.log('[WORKER] Receipt Processor: ENABLED');
-      new Worker('receipt_process', wrapProcessor('RECEIPT', receiptProcessor), workerOptions);
+      logger.info('receipt processor enabled');
+      workers.push(
+        new Worker(
+          QUEUE_NAMES.receipt,
+          wrapProcessor('receipt', receiptProcessor as (job: Job) => Promise<unknown>),
+          workerOptions,
+        ),
+      );
     }
-
-    console.log(`[WORKER] 🚀 Active with concurrency: ${config.workerConcurrency}`);
-
+    if (config.instanceMonitor) {
+      logger.info('instance monitor enabled');
+      const { Queue } = await import('bullmq');
+      const monitorQueue = new Queue('monitor', { connection });
+      await monitorQueue.add(
+        'poll',
+        {},
+        { repeat: { every: config.monitorIntervalSeconds * 1000 }, removeOnComplete: true },
+      );
+      workers.push(
+        new Worker(
+          'monitor',
+          wrapProcessor('monitor', monitorProcessor as (job: Job) => Promise<unknown>),
+          workerOptions,
+        ),
+      );
+    }
+    logger.info(`worker active (concurrency=${config.workerConcurrency})`);
   } catch (e) {
-    console.error('[WORKER] 💀 Fatal startup error:', e);
+    logger.error({ err: e }, 'worker fatal startup error');
     process.exit(1);
   }
 };
 
-startWorker();
+void startWorker();

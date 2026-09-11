@@ -1,1 +1,8 @@
 .codex
+node_modules/
+dist/
+coverage/
+.env
+data/
+*.log
+.opencode/

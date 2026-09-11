@@ -1,56 +1,113 @@
-import Fastify from 'fastify';
+/**
+ * API entrypoint: strict startup validation, security headers, bounded body,
+ * graceful SIGTERM/SIGINT shutdown. Migrations are authoritative — the server
+ * verifies schema version and refuses to boot when behind.
+ */
+import Fastify, { type FastifyBaseLogger } from 'fastify';
 import formBody from '@fastify/formbody';
-import cors from '@fastify/cors';
-import { config, getInstanceInboxMap } from './config';
+import { config } from './config';
 import { webhookRoutes } from './routes/webhook.routes';
 import { observabilityRoutes } from './routes/observability.routes';
-import { ensureSchema } from './services/pg';
+import { verifySchemaVersion, closePool } from './services/pg';
+import { getValidatedMapping } from './services/instance-map.service';
+import { closeQueues } from './services/queue.service';
+import { closeDedupe } from './services/dedupe.service';
+import { logger } from './services/logger.service';
+import { sanitizeUrlForLog } from './security/redaction';
 
 const server = Fastify({
-    logger: {
-        level: config.logLevel,
-        transport: { target: 'pino-pretty' }
-    }
+  logger: logger as unknown as FastifyBaseLogger,
+  bodyLimit: config.bodyLimitBytes,
+  genReqId: () => `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+  trustProxy: config.trustProxy,
 });
 
 server.register(formBody);
-server.register(cors);
 
-// Observability (Health, Ready) - No prefix typically, or /ops
+// Baseline security headers (server-to-server API; no CORS by default).
+server.addHook('onSend', async (_req, reply) => {
+  reply.header('x-content-type-options', 'nosniff');
+  reply.header('x-frame-options', 'DENY');
+  reply.header('referrer-policy', 'no-referrer');
+  reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+});
+
+server.setErrorHandler((error, request, reply) => {
+  const code = (error as { statusCode?: number }).statusCode ?? 500;
+  if (code === 413) {
+    return reply
+      .status(413)
+      .send({ error: { code: 'VALIDATION_ERROR', message: 'Body too large', correlation_id: request.id } });
+  }
+  if (code === 400) {
+    return reply
+      .status(400)
+      .send({ error: { code: 'VALIDATION_ERROR', message: 'Bad request', correlation_id: request.id } });
+  }
+  request.log.error({ err: error }, 'unhandled request error');
+  return reply
+    .status(500)
+    .send({ error: { code: 'INTERNAL_ERROR', message: 'Internal error', correlation_id: request.id } });
+});
+
 server.register(observabilityRoutes);
-
-// Webhooks - Prefix /webhooks
 server.register(webhookRoutes, { prefix: '/webhooks' });
 
-const start = async () => {
-    try {
-        console.log('[STARTUP] Initializing Evowoot Gateway...');
+let shuttingDown = false;
 
-        // 1. Ensure DB Schema
-        await ensureSchema();
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'shutdown started');
+  const force = setTimeout(() => {
+    logger.error('shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 15_000);
+  force.unref();
+  try {
+    await server.close();
+    await closeQueues();
+    closeDedupe();
+    await closePool();
+    logger.info('shutdown complete');
+    process.exit(0);
+  } catch (e) {
+    logger.error({ err: e }, 'shutdown error');
+    process.exit(1);
+  }
+}
 
-        // 2. Validate Config
-        const map = getInstanceInboxMap();
-        const mapKeys = Object.keys(map);
-        if (mapKeys.length === 0) {
-            server.log.warn('⚠️ No INBOX MAPPING found (INSTANCE_INBOX_MAP_JSON). Inbound messages might fail.');
-        } else {
-            server.log.info({ msg: 'Instance Map Loaded', count: mapKeys.length, instances: mapKeys });
-        }
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
-        // 3. Log Database Target (Sanitized)
-        const dbUrl = config.databaseUrl;
-        const sanitizedUrl = dbUrl.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@');
-        server.log.info({ msg: 'Database Config', url: sanitizedUrl });
+const start = async (): Promise<void> => {
+  try {
+    logger.info('gateway API starting');
 
-        // 4. Start Server
-        await server.listen({ port: config.apiPort, host: '0.0.0.0' });
-        server.log.info(`🚀 Server running on port ${config.apiPort}`);
+    // 1. Schema authority check (fail fast — no runtime DDL).
+    await verifySchemaVersion();
 
-    } catch (err) {
-        server.log.error(err);
-        process.exit(1);
+    // 2. Instance map validation.
+    const { map, warnings } = getValidatedMapping();
+    const keys = Object.keys(map);
+    if (keys.length === 0) {
+      logger.warn('no inbox mapping configured; inbound will be ignored until mapped');
+    } else {
+      logger.info({ count: keys.length, instances: keys }, 'instance map loaded');
     }
+    for (const w of warnings) logger.warn({ warning: w }, 'instance map warning');
+
+    // 3. Sanitized boot log (never secrets).
+    logger.info({ url: sanitizeUrlForLog(config.databaseUrl) }, 'database configured');
+
+    await server.listen({ port: config.apiPort, host: '0.0.0.0' });
+    logger.info(`API listening on ${config.apiPort}`);
+  } catch (err) {
+    logger.error({ err }, 'startup failed');
+    process.exit(1);
+  }
 };
 
-start();
+void start();
+
+export { server };
