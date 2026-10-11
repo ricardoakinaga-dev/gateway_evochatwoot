@@ -32,12 +32,14 @@ export class AuditService {
     const id = event.raw_event_id || uuidv4();
     // Persist raw payload but strip transport secrets if ever present.
     const safePayload = redactObject(event.payload_raw, { pii: false });
-    await query(
+    const inserted = await query(
       `INSERT INTO raw_events
        (raw_event_id, provider, event_type, instance, message_id, remote_jid, payload_raw,
         correlation_id, status, attempts, last_error,
         provider_instance_id, provider_message_id, direction, dedupe_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ON CONFLICT DO NOTHING
+       RETURNING raw_event_id`,
       [
         id,
         event.provider,
@@ -56,16 +58,33 @@ export class AuditService {
         (event as Record<string, unknown>)['dedupe_key'] ?? null,
       ],
     );
-    return id;
+    if ((inserted.rowCount ?? 0) > 0) return String(inserted.rows[0].raw_event_id);
+
+    // A provider retry reuses the original audit row. Callers' durable claims
+    // decide whether work is enqueued; the original terminal status is kept.
+    const existing = await query(
+      `SELECT raw_event_id FROM raw_events
+       WHERE (provider=$1 AND provider_instance_id=$2 AND provider_message_id=$3)
+          OR ($4::varchar IS NOT NULL AND dedupe_key=$4)
+       LIMIT 1`,
+      [
+        event.provider,
+        (event as Record<string, unknown>)['provider_instance_id'] ?? event.instance ?? null,
+        (event as Record<string, unknown>)['provider_message_id'] ?? event.message_id ?? null,
+        (event as Record<string, unknown>)['dedupe_key'] ?? null,
+      ],
+    );
+    if ((existing.rowCount ?? 0) > 0) return String(existing.rows[0].raw_event_id);
+    throw new Error('ERR_AUDIT_EVENT_NOT_PERSISTED');
   }
 
   static async updateStatus(id: string, status: EventStatus | string, error?: unknown): Promise<void> {
     await query(
       `UPDATE raw_events
-       SET status = $2,
+       SET status = $2::text,
            last_error = $3,
            updated_at = NOW(),
-           processed_at = CASE WHEN $2 IN ('processed','failed','ignored','duplicate') THEN NOW() ELSE processed_at END
+           processed_at = CASE WHEN $2::text IN ('processed','failed','ignored','duplicate') THEN NOW() ELSE processed_at END
        WHERE raw_event_id = $1`,
       [id, status, error ? JSON.stringify(redactObject(safeErrorSummary(error))) : null],
     );

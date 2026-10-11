@@ -38,11 +38,17 @@ const envSchema = z.object({
     .transform((v) => v === 'true')
     .default('false'),
 
+  // Connect Desk (the downstream system of record for inbound conversations)
+  deskBaseUrl: urlSchema('DESK_BASE_URL').default('http://127.0.0.1:1'),
+  deskWebhookSecret: z.string().min(8, 'DESK_WEBHOOK_SECRET is required').default('desk-disabled'),
+  deskTimeoutMs: z.coerce.number().int().min(1000).max(120_000).default(15_000),
+
   // Chatwoot
-  chatwootBaseUrl: urlSchema('CHATWOOT_BASE_URL'),
-  chatwootAccountId: z.coerce.number().int().positive(),
-  chatwootApiToken: z.string().min(8, 'CHATWOOT_API_TOKEN is required'),
-  webhookSecretChatwoot: z.string().min(8, 'WEBHOOK_SECRET_CHATWOOT is required'),
+  chatwootEnabled: z.string().transform((v) => v === 'true').default('false'),
+  chatwootBaseUrl: urlSchema('CHATWOOT_BASE_URL').default('http://127.0.0.1:1'),
+  chatwootAccountId: z.coerce.number().int().positive().default(1),
+  chatwootApiToken: z.string().min(8, 'CHATWOOT_API_TOKEN is required').default('chatwoot-disabled'),
+  webhookSecretChatwoot: z.string().min(8, 'WEBHOOK_SECRET_CHATWOOT is required').default('chatwoot-disabled'),
   chatwootTimeoutMs: z.coerce.number().int().min(1000).max(120_000).default(15_000),
 
   // Mappings
@@ -139,6 +145,10 @@ function parse(): AppConfig {
     evolutionTimeoutMs: process.env.EVOLUTION_TIMEOUT_MS,
     webhookSecretEvolution: process.env.WEBHOOK_SECRET_EVOLUTION,
     allowLegacyQuerySecret: process.env.ALLOW_LEGACY_QUERY_SECRET,
+    deskBaseUrl: process.env.DESK_BASE_URL,
+    deskWebhookSecret: process.env.DESK_WEBHOOK_SECRET,
+    deskTimeoutMs: process.env.DESK_TIMEOUT_MS,
+    chatwootEnabled: process.env.CHATWOOT_ENABLED,
     chatwootBaseUrl: process.env.CHATWOOT_BASE_URL,
     chatwootAccountId: process.env.CHATWOOT_ACCOUNT_ID,
     chatwootApiToken: process.env.CHATWOOT_API_TOKEN,
@@ -188,12 +198,12 @@ function assertProductionSafe(cfg: AppConfig): void {
   const problems: string[] = [];
   if (cfg.allowRuntimeDdl) problems.push('ALLOW_RUNTIME_DDL must be false in production');
   if (cfg.allowLegacyQuerySecret) problems.push('ALLOW_LEGACY_QUERY_SECRET should be false in production');
+  if (cfg.deskBaseUrl === 'http://127.0.0.1:1') problems.push('DESK_BASE_URL is required in production');
+  if (cfg.deskWebhookSecret === 'desk-disabled') problems.push('DESK_WEBHOOK_SECRET is required in production');
   const weak = [/^changeme/i, /^replace_with/i, /^password$/i, /^test/i, /^1234/];
   for (const [k, v] of [
     ['WEBHOOK_SECRET_EVOLUTION', cfg.webhookSecretEvolution],
-    ['WEBHOOK_SECRET_CHATWOOT', cfg.webhookSecretChatwoot],
     ['EVOLUTION_API_KEY', cfg.evolutionApiKey],
-    ['CHATWOOT_API_TOKEN', cfg.chatwootApiToken],
   ] as const) {
     if (weak.some((re) => re.test(v))) problems.push(`${k} looks like a placeholder`);
   }

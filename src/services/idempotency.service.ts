@@ -38,14 +38,29 @@ export async function markInboundProcessed(opts: {
   messageId: string;
   chatwootMessageId?: number;
   conversationId?: number;
+  downstreamMessageId?: string;
+  downstreamConversationId?: string;
 }): Promise<void> {
   await query(
-    `INSERT INTO inbound_processed (provider, provider_instance_id, provider_message_id, chatwoot_message_id, conversation_id)
-     VALUES ($1,$2,$3,$4,$5)
+    `INSERT INTO inbound_processed
+       (provider, provider_instance_id, provider_message_id, chatwoot_message_id, conversation_id,
+        downstream_message_id, downstream_conversation_id, delivered_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
      ON CONFLICT (provider, provider_instance_id, provider_message_id)
      DO UPDATE SET chatwoot_message_id = COALESCE(EXCLUDED.chatwoot_message_id, inbound_processed.chatwoot_message_id),
-                   conversation_id = COALESCE(EXCLUDED.conversation_id, inbound_processed.conversation_id)`,
-    [opts.provider, opts.instance, opts.messageId, opts.chatwootMessageId ?? null, opts.conversationId ?? null],
+                   conversation_id = COALESCE(EXCLUDED.conversation_id, inbound_processed.conversation_id),
+                   downstream_message_id = COALESCE(EXCLUDED.downstream_message_id, inbound_processed.downstream_message_id),
+                   downstream_conversation_id = COALESCE(EXCLUDED.downstream_conversation_id, inbound_processed.downstream_conversation_id),
+                   delivered_at = NOW()`,
+    [
+      opts.provider,
+      opts.instance,
+      opts.messageId,
+      opts.chatwootMessageId ?? null,
+      opts.conversationId ?? null,
+      opts.downstreamMessageId ?? null,
+      opts.downstreamConversationId ?? null,
+    ],
   );
 }
 
@@ -53,13 +68,26 @@ export async function findInboundProcessed(opts: {
   provider: string;
   instance: string;
   messageId: string;
-}): Promise<{ chatwoot_message_id: number | null; conversation_id: number | null } | null> {
+}): Promise<{
+  chatwoot_message_id: number | null;
+  conversation_id: number | null;
+  downstream_message_id: string | null;
+  downstream_conversation_id: string | null;
+  delivered_at: Date | null;
+} | null> {
   const res = await query(
-    `SELECT chatwoot_message_id, conversation_id FROM inbound_processed
+    `SELECT chatwoot_message_id, conversation_id, downstream_message_id, downstream_conversation_id, delivered_at
+     FROM inbound_processed
      WHERE provider=$1 AND provider_instance_id=$2 AND provider_message_id=$3`,
     [opts.provider, opts.instance, opts.messageId],
   );
-  return (res.rows[0] as { chatwoot_message_id: number | null; conversation_id: number | null } | undefined) ?? null;
+  return (res.rows[0] as {
+    chatwoot_message_id: number | null;
+    conversation_id: number | null;
+    downstream_message_id: string | null;
+    downstream_conversation_id: string | null;
+    delivered_at: Date | null;
+  } | undefined) ?? null;
 }
 
 export function outboundIdempotencyKey(opts: {

@@ -51,3 +51,9 @@ test('sanitizeUrlForLog strips query secrets', () => {
     'https://x/webhooks/evolution?apikey=***&other=1',
   );
 });
+
+test('sanitizeUrlForLog strips URL authority passwords', () => {
+  const sanitized = sanitizeUrlForLog('postgresql://gateway:super-secret@postgres:5432/gateway');
+  assert.equal(sanitized.includes('super-secret'), false);
+  assert.equal(sanitized, 'postgresql://gateway:REDACTED@postgres:5432/gateway');
+});

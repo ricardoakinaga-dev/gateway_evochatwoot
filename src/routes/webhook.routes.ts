@@ -14,7 +14,7 @@ import { QueueService } from '../services/queue.service';
 import { EvolutionApiNormalizer, toLegacy } from '../providers/evolution-api/normalizer';
 import { verifyEvolutionWebhook, extractHeaderSecret, verifySharedSecret } from '../security/auth';
 import { RateLimiter, clientIp } from '../security/rate-limit';
-import { evolutionWebhookSchema, chatwootWebhookSchema } from '../validation/schemas';
+import { evolutionWebhookSchema, chatwootWebhookSchema, deskOutboundSchema } from '../validation/schemas';
 import { buildDedupeKey, ensureCorrelationId } from '../domain/identifiers';
 import { claimInbound } from '../services/idempotency.service';
 import { inboxForInstance } from '../services/instance-map.service';
@@ -203,7 +203,6 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
     );
     if (!fastOk || !durableFirst) {
       metrics.eventsDuplicate.inc({ provider: 'evolution-api', direction: 'inbound' });
-      await AuditService.updateStatus(rawEventId, 'duplicate', { dedupeKey });
       logger.info({ correlationId, jid: maskJid(canonical.remoteJid) }, 'duplicate inbound ignored');
       return reply.send({ status: 'duplicate', correlation_id: correlationId });
     }
@@ -245,7 +244,86 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.all('/evolution/*', evolutionHandler as never);
   fastify.all('/evolution', evolutionHandler as never);
 
-  fastify.post('/chatwoot', (async (
+  fastify.post('/desk', (async (
+    req: { id: string; body: unknown; headers: unknown; ip: string },
+    reply: { status: (c: number) => { send: (b: unknown) => unknown }; send: (b: unknown) => unknown },
+  ) => {
+    const correlationId = ensureCorrelationId((req as { id?: unknown }).id ?? uuidv4());
+    const ip = clientIp((req.headers as Record<string, unknown>)?.['x-forwarded-for'], req.ip, config.trustProxy);
+    if (!webhookLimiter.allow(`desk:${ip}`)) {
+      metrics.webhooksRejected.inc({ route: 'desk', code: 'RATE_LIMITED' });
+      return reply.status(429).send({
+        error: { code: 'RATE_LIMITED', message: 'slow down', correlation_id: correlationId },
+      });
+    }
+
+    const { secret } = extractHeaderSecret(headersOf(req));
+    if (!secret || !verifySharedSecret(secret, config.deskWebhookSecret)) {
+      metrics.webhooksRejected.inc({ route: 'desk', code: 'AUTH_ERROR' });
+      return reply.status(403).send({
+        error: { code: 'AUTH_ERROR', message: 'Unauthorized', correlation_id: correlationId },
+      });
+    }
+
+    const parsed = deskOutboundSchema.safeParse(req.body);
+    if (!parsed.success) {
+      metrics.webhooksRejected.inc({ route: 'desk', code: 'VALIDATION_ERROR' });
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid webhook payload', correlation_id: correlationId },
+      });
+    }
+    const command = parsed.data;
+    if (!inboxForInstance(command.payload.instance)) {
+      metrics.webhooksRejected.inc({ route: 'desk', code: 'NOT_FOUND' });
+      return reply.status(404).send({
+        error: { code: 'NOT_FOUND', message: 'Unknown instance', correlation_id: correlationId },
+      });
+    }
+
+    const dedupeKey = buildDedupeKey({
+      provider: 'connect-desk',
+      instance: command.payload.instance,
+      id: command.event_id,
+      kind: 'DESK_OUTBOUND',
+      direction: 'outbound',
+    });
+    const rawEventId = await AuditService.createEvent({
+      provider: 'connect-desk',
+      event_type: 'DESK_OUTBOUND',
+      instance: command.payload.instance,
+      message_id: command.payload.messageId,
+      remote_jid: command.payload.remoteJid,
+      payload_raw: { ...command, payload: { ...command.payload, content: '[redacted-at-ingress]' } },
+      correlation_id: command.correlation_id ?? correlationId,
+      status: 'received',
+      direction: 'outbound',
+      dedupe_key: dedupeKey,
+    });
+    const { tryClaimKey } = await import('../services/idempotency.service');
+    const durableFirst = await tryClaimKey(`webhook:${dedupeKey}`, 'desk-outbound', config.dedupeTtlSeconds);
+    if (!durableFirst) {
+      metrics.eventsDuplicate.inc({ provider: 'connect-desk', direction: 'outbound' });
+      return reply.send({ status: 'duplicate', operation_id: command.event_id, correlation_id: correlationId });
+    }
+
+    await QueueService.enqueueOutbound({
+      source: 'desk',
+      rawEventId,
+      conversationId: command.payload.conversationId,
+      messageId: command.payload.messageId,
+      content: command.payload.content,
+      attachments: command.payload.attachments?.map((a) => ({ file_type: a.file_type, data_url: a.url })),
+      instance: command.payload.instance,
+      remoteJid: command.payload.remoteJid,
+      correlationId: command.correlation_id ?? correlationId,
+    });
+    metrics.webhooksReceived.inc({ provider: 'connect-desk', route: 'desk' });
+    metrics.jobsEnqueued.inc({ queue: 'outbound' });
+    await AuditService.updateStatus(rawEventId, 'enqueued');
+    return reply.send({ status: 'queued', operation_id: command.event_id, correlation_id: correlationId });
+  }) as never);
+
+  if (config.chatwootEnabled) fastify.post('/chatwoot', (async (
     req: {
       id: string;
       body: unknown;
@@ -344,7 +422,6 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
     const isDupe = !(await DedupeService.acquireLock(`dedupe:${dedupeKey}`));
     if (isDupe) {
       metrics.eventsDuplicate.inc({ provider: 'chatwoot', direction: 'outbound' });
-      await AuditService.updateStatus(rawEventId, 'duplicate');
       return reply.send({ status: 'duplicate', correlation_id: correlationId });
     }
     // Durable webhook claim (§8): Redis is fast-path only. A DB failure throws
@@ -353,7 +430,6 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
     const durableFirst = await tryClaimKey(`webhook:${dedupeKey}`, 'chatwoot-ingress', config.dedupeTtlSeconds);
     if (!durableFirst) {
       metrics.eventsDuplicate.inc({ provider: 'chatwoot', direction: 'outbound' });
-      await AuditService.updateStatus(rawEventId, 'duplicate');
       return reply.send({ status: 'duplicate', correlation_id: correlationId });
     }
 

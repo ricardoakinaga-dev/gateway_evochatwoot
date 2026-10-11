@@ -69,8 +69,8 @@ test('migration: 006 intent state machine carries the full §22 status set', () 
   assert.ok(sql.includes('idx_outbound_intents_status_updated'), '006 missing reconciler index');
 });
 
-test('migration: chain reaches expected schema version 6', () => {
+test('migration: chain reaches expected schema version 7', () => {
   const files = discoverMigrations(DIR);
   const max = Math.max(...files.map((f) => f.version));
-  assert.ok(max >= 6, `expected chain >= 006, got max ${max}`);
+  assert.ok(max >= 7, `expected chain >= 007, got max ${max}`);
 });

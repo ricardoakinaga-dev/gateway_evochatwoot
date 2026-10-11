@@ -14,6 +14,7 @@ export type FaultPoint =
   | 'outbound:before-complete'
   | 'inbound:after-chatwoot-create'
   | 'inbound:before-mapping-save'
+  | 'inbound:after-desk-delivery'
   | 'media:after-store'
   | 'media:before-attach';
 

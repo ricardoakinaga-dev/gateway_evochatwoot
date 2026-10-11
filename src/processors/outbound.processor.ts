@@ -41,6 +41,9 @@ import { safeErrorSummary, maskJid } from '../security/redaction';
 const chatwoot = new ChatwootService();
 
 interface OutboundJobData {
+  source?: 'desk' | 'chatwoot';
+  instance?: string;
+  remoteJid?: string;
   rawEventId?: string;
   conversation?: { id?: number | string; inbox_id?: number | string; meta?: { sender?: { phone_number?: string } } };
   conversationId?: number | string;
@@ -83,7 +86,7 @@ export const outboundProcessor = async (job: Job<OutboundJobData>) => {
     'processor.execute',
     correlationId,
     async () => {
-      const conversationId = Number(rawData.conversation?.id ?? rawData.conversationId);
+      const conversationId = String(rawData.conversation?.id ?? rawData.conversationId ?? '');
       const content = (rawData.content ?? '').toString();
       const chatwootMessageId = rawData.id ?? rawData.messageId ?? 'unknown';
       const inboxId = Number(
@@ -105,34 +108,41 @@ export const outboundProcessor = async (job: Job<OutboundJobData>) => {
       let sendAttempted = false;
 
       try {
-        const res = await query(
-          `SELECT instance, remote_jid FROM conversation_mappings WHERE conversation_id=$1 LIMIT 1`,
-          [conversationId],
-        );
-        if ((res.rowCount ?? 0) > 0) {
-          instance = String(res.rows[0].instance);
-          remoteJid = String(res.rows[0].remote_jid);
+        if (rawData.source === 'desk' && rawData.instance && rawData.remoteJid) {
+          instance = rawData.instance;
+          remoteJid = rawData.remoteJid;
         } else {
-          if (!inboxId) throw new Error('ERR_MISSING_INBOX_ID');
-          instance = instanceForInbox(inboxId);
-          if (!instance) throw new Error(`ERR_NO_INSTANCE: Inbox ${inboxId} not mapped.`);
-          let phoneNumber =
-            rawData.conversation?.meta?.sender?.phone_number ??
-            (rawData as Record<string, unknown>)['sender_phone_number'];
-          if (!phoneNumber || typeof phoneNumber !== 'string') {
-            const convData = (await chatwoot.getConversation(conversationId)) as {
-              meta?: { sender?: { phone_number?: string } };
-            };
-            phoneNumber = convData.meta?.sender?.phone_number;
-          }
-          const phone = normalizePhone(typeof phoneNumber === 'string' ? phoneNumber : null);
-          if (!phone) throw new Error('ERR_PHONE_NOT_FOUND_API');
-          remoteJid = `${phone.replace(/\D/g, '')}@s.whatsapp.net`;
-          await query(
-            `INSERT INTO conversation_mappings (conversation_id, inbox_id, instance, remote_jid, updated_at)
-             VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (conversation_id) DO UPDATE SET instance=EXCLUDED.instance, remote_jid=EXCLUDED.remote_jid`,
-            [conversationId, inboxId, instance, remoteJid],
+          const numericConversationId = Number(conversationId);
+          if (!numericConversationId) throw new Error('ERR_INVALID_CHATWOOT_CONVERSATION_ID');
+          const res = await query(
+            `SELECT instance, remote_jid FROM conversation_mappings WHERE conversation_id=$1 LIMIT 1`,
+            [numericConversationId],
           );
+          if ((res.rowCount ?? 0) > 0) {
+            instance = String(res.rows[0].instance);
+            remoteJid = String(res.rows[0].remote_jid);
+          } else {
+            if (!inboxId) throw new Error('ERR_MISSING_INBOX_ID');
+            instance = instanceForInbox(inboxId);
+            if (!instance) throw new Error(`ERR_NO_INSTANCE: Inbox ${inboxId} not mapped.`);
+            let phoneNumber =
+              rawData.conversation?.meta?.sender?.phone_number ??
+              (rawData as Record<string, unknown>)['sender_phone_number'];
+            if (!phoneNumber || typeof phoneNumber !== 'string') {
+              const convData = (await chatwoot.getConversation(numericConversationId)) as {
+                meta?: { sender?: { phone_number?: string } };
+              };
+              phoneNumber = convData.meta?.sender?.phone_number;
+            }
+            const phone = normalizePhone(typeof phoneNumber === 'string' ? phoneNumber : null);
+            if (!phone) throw new Error('ERR_PHONE_NOT_FOUND_API');
+            remoteJid = `${phone.replace(/\D/g, '')}@s.whatsapp.net`;
+            await query(
+              `INSERT INTO conversation_mappings (conversation_id, inbox_id, instance, remote_jid, updated_at)
+               VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (conversation_id) DO UPDATE SET instance=EXCLUDED.instance, remote_jid=EXCLUDED.remote_jid`,
+              [numericConversationId, inboxId, instance, remoteJid],
+            );
+          }
         }
         if (!instance || !remoteJid) throw new Error('ERR_INCOMPLETE_RECIPIENT');
 
@@ -191,6 +201,7 @@ export const outboundProcessor = async (job: Job<OutboundJobData>) => {
             chatwootMessageId,
             instance,
             started,
+            source: rawData.source,
           });
           return { outcome: 'finalized_accepted', wamid: intent.provider_message_id };
         }
@@ -274,6 +285,7 @@ export const outboundProcessor = async (job: Job<OutboundJobData>) => {
           chatwootMessageId,
           instance,
           started,
+          source: rawData.source,
         });
         return { outcome: 'success', wamid };
       } catch (error: unknown) {
@@ -318,17 +330,18 @@ async function finalizeAccepted(
   wamid: string | null | undefined,
   ctx: {
     rawEventId?: string;
-    conversationId: number;
+    conversationId: string;
     chatwootMessageId: number | string;
     instance: string;
     started: number;
+    source?: 'desk' | 'chatwoot';
   },
 ): Promise<void> {
-  if (wamid) {
+  if (wamid && ctx.source !== 'desk') {
     await query(
       `INSERT INTO message_mappings (message_id, chatwoot_message_id, conversation_id, instance, direction, provider, provider_instance_id)
        VALUES ($1,$2,$3,$4,'outbound','evolution-api',$4) ON CONFLICT (message_id) DO NOTHING`,
-      [wamid, Number(ctx.chatwootMessageId) || 0, ctx.conversationId, ctx.instance],
+      [wamid, Number(ctx.chatwootMessageId) || 0, Number(ctx.conversationId), ctx.instance],
     );
   }
   await completeOutboundIntent(key, wamid ?? undefined);

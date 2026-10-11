@@ -65,6 +65,35 @@ export const chatwootWebhookSchema = z
   })
   .catchall(z.unknown());
 
+/** Trusted outbound command emitted by CVG Connect Desk. */
+export const deskOutboundSchema = z.object({
+  contract_version: z.literal('1.0.0'),
+  event_type: z.literal('DESK_OUTBOUND'),
+  event_id: cappedString(256).min(1),
+  correlation_id: cappedString(256).optional(),
+  occurred_at: z.string().datetime(),
+  tenant: cappedString(128).default('cvg'),
+  provider: z.literal('connect-desk'),
+  channel: z.literal('whatsapp'),
+  payload: z.object({
+    instance: cappedString(128).min(1),
+    conversationId: cappedString(128).min(1),
+    messageId: cappedString(128).min(1),
+    remoteJid: cappedString(256).min(1),
+    content: midStr.default(''),
+    senderType: z.enum(['agent', 'bot', 'system']),
+    attachments: z
+      .array(
+        z.object({
+          url: cappedString(4096).url(),
+          file_type: cappedString(128),
+        }),
+      )
+      .max(1)
+      .optional(),
+  }),
+});
+
 export const dlqReplaySchema = z.object({
   id: cappedString(256),
   mode: z.enum(['requeue', 'process_now']).default('requeue'),
@@ -90,3 +119,4 @@ export const instanceInboxMapSchema = z
 
 export type EvolutionWebhook = z.infer<typeof evolutionWebhookSchema>;
 export type ChatwootWebhook = z.infer<typeof chatwootWebhookSchema>;
+export type DeskOutbound = z.infer<typeof deskOutboundSchema>;

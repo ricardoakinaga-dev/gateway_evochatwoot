@@ -110,7 +110,14 @@ export function safeErrorSummary(err: unknown): Record<string, unknown> {
   return redactObject({ message: String(err).slice(0, 500) }) as Record<string, unknown>;
 }
 
-/** Strip query-string secrets from a URL for logging. */
+/** Strip credentials and query-string secrets from a URL for logging. */
 export function sanitizeUrlForLog(url: string): string {
-  return url.replace(/([?&])(apikey|api_key|token|secret|signature)=[^&#]*/gi, '$1$2=***');
+  const querySanitized = url.replace(/([?&])(apikey|api_key|token|secret|signature)=[^&#]*/gi, '$1$2=***');
+  try {
+    const parsed = new URL(querySanitized);
+    if (parsed.password) parsed.password = 'REDACTED';
+    return parsed.toString();
+  } catch {
+    return querySanitized.replace(/(\/\/[^/:@\s]+:)[^@/\s]+@/g, '$1REDACTED@');
+  }
 }
